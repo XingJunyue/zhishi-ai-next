@@ -1,6 +1,22 @@
 package com.zhishi.timetable
 
 import android.Manifest
+import android.os.SystemClock
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextAlign
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -61,8 +77,11 @@ sealed class ChatItem {
      * 改好了的一批（AI 的改动马上生效）：每项改动的前后对比；batch = 这一批的撤销（进程内），
      * null = 从对话记录里读回来的，只显示最后的状态（已改好 / 部分撤销 / 已撤销；老对话里还有已取消），不能再撤销。
      */
-    class Card(val batch: UndoBatch?, val changes: List<AiChange>, val failed: Int, initial: Int = APPLIED, private val undone0: Set<Int> = emptySet()) : ChatItem() {
+    class Card(val batch: UndoBatch?, val changes: List<AiChange>, val failed: Int, initial: Int = APPLIED, private val undone0: Set<Int> = emptySet(),
+               kinds0: List<String> = emptyList()) : ChatItem() {
         constructor(batch: UndoBatch, failed: Int) : this(batch, batch.entries.map { it.change }, failed)
+        /** 每项改动动的是什么（课表 / 待办 / 其他）：回执左边色条的颜色。 */
+        val kinds: List<String> = batch?.entries?.map { ChangeKind.ofKeys(it.keys) } ?: kinds0
         val st = mutableStateOf(initial)
         fun undone(): Set<Int> = batch?.undone?.value ?: undone0
         fun state(): Int = if (batch == null && st.value != APPLIED) st.value else undone().size.let { n -> when { n == 0 -> APPLIED; n >= changes.size -> UNDONE; else -> PARTIAL } }
@@ -76,7 +95,7 @@ sealed class ChatItem {
         fun saved(i: ChatItem): SavedItem = when (i) {
             is User -> SavedItem(AiConvos.USER, i.text, i.quote, i.images)
             is Bot -> SavedItem(AiConvos.BOT, i.text)
-            is Card -> SavedItem(AiConvos.CARD, card = SavedCard(i.changes, i.failed, i.state(), i.undone()))
+            is Card -> SavedItem(AiConvos.CARD, card = SavedCard(i.changes, i.failed, i.state(), i.undone(), i.kinds))
             is Error -> SavedItem(AiConvos.ERROR, i.text, retry = i.retry)
             is Info -> SavedItem(AiConvos.INFO, i.text)
         }
@@ -84,7 +103,8 @@ sealed class ChatItem {
         fun restored(s: SavedItem): ChatItem = when (s.kind) {
             AiConvos.USER -> User(s.text, s.images, s.quote)
             AiConvos.BOT -> Bot(s.text)
-            AiConvos.CARD -> Card(null, s.card?.changes ?: emptyList(), s.card?.failed ?: 0, AiConvos.restoredState(s.card?.state ?: CANCELLED), s.card?.undone ?: emptySet())
+            AiConvos.CARD -> Card(null, s.card?.changes ?: emptyList(), s.card?.failed ?: 0, AiConvos.restoredState(s.card?.state ?: CANCELLED), s.card?.undone ?: emptySet(),
+                s.card?.let { c -> c.changes.indices.map { ChangeKind.of(c, it) } } ?: emptyList())
             AiConvos.ERROR -> Error(s.text, false)
             else -> Info(s.text)
         }
@@ -261,14 +281,41 @@ fun SparkleIcon(tint: Color, filled: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
+// ======================================================================
+// AI 助手的界面：「Ivory Tide」——象牙纸底、衬线字、底部一层「潮水」渐变，颜色就是状态：
+// 空闲 = 沙色、在听 = 蓝、在想 / 在回 = 珊瑚。正中间一枚半透明胶囊：＋（识别截图）、墨色主按钮（说话 / 发送 / 停）、✕。
+// ======================================================================
+
+/** Ivory Tide 的配色（浅 / 深）。 */
+object Ivory {
+    val paper get() = if (C.dark) Color(0xFF17161A) else Color(0xFFFAF8F3)
+    /** 用户的话（半粗，墨色）。 */
+    val ink get() = if (C.dark) Color(0xFFF2EFE8) else Color(0xFF1A1915)
+    /** AI 的回复（常规，暖灰）。 */
+    val reply get() = if (C.dark) Color(0xFFB3AEA4) else Color(0xFF6B675F)
+    val faint get() = if (C.dark) Color(0xFF77736A) else Color(0xFFA8A397)
+    val hair get() = if (C.dark) Color(0xFF2C2A30) else Color(0xFFE6E1D6)
+    val SAND = Color(0xFFE6D7B8)
+    val BLUE = Color(0xFFBFD3EA)
+    val BLUSH = Color(0xFFE9A48E)
+    /** 主按钮：墨色圆 + 纸色图标。 */
+    val button get() = if (C.dark) Color(0xFFF2EFE8) else Color(0xFF1A1915)
+    val onButton get() = if (C.dark) Color(0xFF17161A) else Color(0xFFFAF8F3)
+    /** 一项改动的色条：课表 = 珊瑚、待办 = 沙色、其他（设置 / 问答）= 蓝。 */
+    fun sliver(kind: String): Color = when (kind) { ChangeKind.COURSE -> BLUSH; ChangeKind.TODO -> Color(0xFFD9C08E); else -> BLUE }
+    val serif = androidx.compose.ui.text.font.FontFamily.Serif
+}
+
+/** 现在的「潮水」：idle / listen / think。 */
+private enum class Tide { IDLE, LISTEN, THINK }
+
 /**
- * AI 助手：从底部导航条的 ✦ 打开的半屏面板（可以往上拖到全屏、往下拖收起），
- * 后面的课表 / 待办页面不变暗，确认的改动马上能在后面看到。
+ * AI 助手：从底部导航条的 ✦ 打开，整屏的象牙纸（从下面升上来）。返回键 / ✕ / ⌄ 收起。
+ * 改动马上生效（回执里每项都能撤销），收起后在课表、待办里就能看到。
  */
 @Composable
 fun AiSheetHost() {
     val c = LocalContext.current
-    val scope = rememberCoroutineScope()
     val open = AiChat.open.value
     BackHandler(enabled = open) { AiChat.open.value = false }
     // 导入预览（识别出的课）
@@ -276,53 +323,19 @@ fun AiSheetHost() {
         ImportPreview(r, onSave = { replace -> applyImport(c, r, replace); AiData.ver.value++; AiChat.recognized.value = null
             AiChat.toastUndo.value = false; AiChat.toast.value = tr("已导入 {0} 节课", r.size) }, onClose = { AiChat.recognized.value = null })
     }
-    if (!open) return
-    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
-        val density = LocalDensity.current
-        val maxH = maxHeight
-        val half = maxH * 0.56f; val full = maxH * 0.94f
-        val h = remember { Animatable(0f) }
-        val target = if (AiChat.wantFull.value) full else half
-        LaunchedEffect(Unit) { h.snapTo(with(density) { (half * 0.3f).toPx() }); h.animateTo(with(density) { target.toPx() }, spring(dampingRatio = 0.85f, stiffness = 380f)) }
-        LaunchedEffect(AiChat.wantFull.value) { if (h.value > 0f) h.animateTo(with(density) { (if (AiChat.wantFull.value) full else half).toPx() }, spring(dampingRatio = 0.85f, stiffness = 380f)) }
-        val drag = rememberDraggableState { d -> scope.launch { h.snapTo((h.value - d).coerceIn(with(density) { 120.dp.toPx() }, with(density) { full.toPx() })) } }
-        fun settle(v: Float) = scope.launch {
-            val hp = with(density) { half.toPx() }; val fp = with(density) { full.toPx() }
-            when {
-                h.value < hp * 0.6f || v > 2500f -> { AiChat.open.value = false; AiChat.wantFull.value = false }
-                v < -1200f || h.value > (hp + fp) / 2 -> { AiChat.wantFull.value = true; h.animateTo(fp, spring(dampingRatio = 0.85f, stiffness = 380f)) }
-                else -> { AiChat.wantFull.value = false; h.animateTo(hp, spring(dampingRatio = 0.85f, stiffness = 380f)) }
-            }
-        }
-        val sheetH: Dp = with(density) { h.value.toDp() }.coerceAtMost(maxH)
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(sheetH).liquidGlass(SheetShape, Glass.THICK, shadow = 14.dp)) {
-            // 头部：拖动条 + 标题 + 新对话 / 设置 / 收起（整块都能拖）
-            Column(Modifier.fillMaxWidth().draggable(drag, Orientation.Vertical, onDragStopped = { v -> settle(v) })) {
-                Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp, bottom = 6.dp).size(36.dp, 4.dp).background(C.Faint.copy(alpha = 0.45f), RoundedCornerShape(2.dp)))
-                Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SparkleIcon(C.ClayDeep, true, Modifier.size(18.dp))
-                    Text(tr("AI 助手"), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = C.Ink, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 8.dp).weight(1f))
-                    HeadLink(tr("新对话")) { AiChat.reset() }
-                    HeadLink(tr("记录")) { AiChat.open.value = false; AiChat.wantFull.value = false; Nav.open.value = "ai_history" }
-                    HeadLink(tr("设置")) { AiChat.open.value = false; Nav.open.value = "ai_settings" }
-                    HeadLink("⌄") { AiChat.open.value = false; AiChat.wantFull.value = false }
-                }
-            }
-            AiChatBody(Modifier.weight(1f))
-        }
+    androidx.compose.animation.AnimatedVisibility(open,
+        enter = androidx.compose.animation.slideInVertically(spring(dampingRatio = 0.9f, stiffness = 420f)) { it / 3 } + androidx.compose.animation.fadeIn(),
+        exit = androidx.compose.animation.slideOutVertically { it / 3 } + androidx.compose.animation.fadeOut()) {
+        AiScreen(edge = true, onBack = null) { AiChat.open.value = false; AiChat.wantFull.value = false }
     }
 }
 
+/**
+ * 对话整屏（面板和「对话记录」里打开的同一个）。edge = 自己让开状态栏和导航栏（面板盖在整个窗口上）；
+ * onBack = 左上角返回（对话记录里打开时），null = 左上角是 ⌄ / 历史。
+ */
 @Composable
-private fun HeadLink(t: String, onClick: () -> Unit) {
-    Text(t, fontSize = 13.sp, color = C.ClayDeep, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(start = 4.dp).clip(RoundedCornerShape(10.dp)).clickable { onClick() }.padding(horizontal = 8.dp, vertical = 6.dp))
-}
-
-/** 对话本体（列表 + 撤销条 + 引用条 + 输入框）：半屏面板和「AI 对话记录」里打开的整页共用。inSheet = 在面板里（自己让开导航栏）。 */
-@Composable
-fun AiChatBody(modifier: Modifier, inSheet: Boolean = true) {
+fun AiScreen(edge: Boolean, onBack: (() -> Unit)?, onClose: () -> Unit) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     var input by remember { mutableStateOf("") }
@@ -334,10 +347,9 @@ fun AiChatBody(modifier: Modifier, inSheet: Boolean = true) {
         if (uris.isNotEmpty()) scope.launch { AiChat.recognize(c, uris, inChat = true) }
     }
     fun attach() = pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-    // 撤销条出现 / 消失时列表变矮 / 变高：重新滚到底，免得最后一张卡片的底部（撤销）被截掉
-    LaunchedEffect(items.size, AiChat.busy.value, AiChat.toast.value != null) { if (items.isNotEmpty()) { delay(50); list.animateScrollToItem(items.size) } }
+    fun send(t: String) { if (t.isNotBlank() && AiChat.busy.value == null) { input = ""; scope.launch { AiChat.say(c, t) } } }
+    LaunchedEffect(items.size, AiChat.busy.value, Voice.active) { if (items.isNotEmpty()) { delay(50); list.animateScrollToItem(list.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1) } }
     LaunchedEffect(AiChat.toast.value) { if (AiChat.toast.value != null) { delay(if (AiChat.toastUndo.value) 10000 else 6000); AiChat.toast.value = null } }
-    // AI 加了带提醒的待办：第一次申请通知权限
     LaunchedEffect(AiChat.wantNotify.value) { if (AiChat.wantNotify.value > 0 && Build.VERSION.SDK_INT >= 33 && !TodoAlarm.canNotify(c)) perm.launch(Manifest.permission.POST_NOTIFICATIONS) }
     // 语音输入：识别出来的字实时接在原来的字后面（不自动发送）；上滑取消就还原
     val vActive = Voice.active
@@ -345,101 +357,283 @@ fun AiChatBody(modifier: Modifier, inSheet: Boolean = true) {
     val cancel0 = remember { Voice.cancelled.value }
     LaunchedEffect(Voice.cancelled.value) { if (Voice.cancelled.value != cancel0) input = Voice.prefix }
     DisposableEffect(Unit) { onDispose { if (Voice.active) Voice.stop(commit = false) } }
-
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val reply: (ChatItem) -> Unit = { AiChat.replyTo.value = it }
     val copy: (String) -> Unit = { t -> clipboard.setText(androidx.compose.ui.text.AnnotatedString(t)); AiChat.toastUndo.value = false; AiChat.toast.value = tr("已复制") }
-    // 选了要回复的那条：滚到底，让引用条和输入框都看得见
     LaunchedEffect(AiChat.replyTo.value) { if (AiChat.replyTo.value != null && items.isNotEmpty()) { delay(50); list.animateScrollToItem(items.size) } }
-    Column(modifier.fillMaxWidth()) {
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
-            if (items.isEmpty()) item { Welcome(ready, onChip = { t, send -> if (send) scope.launch { AiChat.say(c, t) } else input = t }, onShot = { attach() }) }
-            items(items, key = { it.key }) { it0 -> ChatRow(it0, onRetry = { scope.launch { AiChat.retry(c) } },
-                onUndo = { card -> AiChat.undo(c, card.batch) }, onReply = reply, onCopy = copy) }
-            AiChat.busy.value?.let { b -> item { Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(14.dp), color = C.Clay, strokeWidth = 2.dp); Text("  $b", fontSize = 13.sp, color = C.Soft) } } }
-        }
-        // 撤销条
-        AiChat.toast.value?.let { t ->
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(C.Ink.copy(alpha = 0.86f)).padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(t, fontSize = 13.sp, color = C.Cream, modifier = Modifier.weight(1f), style = androidx.compose.material3.LocalTextStyle.current.copy(shadow = null))
-                if (AiChat.lastBatch.value != null && AiChat.toastUndo.value)
-                    Text(tr("撤销"), fontSize = 13.sp, color = C.ClayPale, fontWeight = FontWeight.Bold, style = androidx.compose.material3.LocalTextStyle.current.copy(shadow = null),
-                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { AiChat.undo(c) }.padding(horizontal = 8.dp, vertical = 4.dp))
+
+    val tide = when { AiChat.busy.value != null -> Tide.THINK; Voice.active -> Tide.LISTEN; else -> Tide.IDLE }
+    Box(Modifier.fillMaxSize().background(Ivory.paper).pointerInput(Unit) { detectTapGestures { } }) {
+        TideGlow(tide, Modifier.align(Alignment.BottomCenter))
+        Column(Modifier.fillMaxSize().then(if (edge) Modifier.statusBarsPadding() else Modifier).imePadding()) {
+            AiHeader(items.isNotEmpty(), onBack, onClose)
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(start = 26.dp, end = 26.dp, top = 6.dp, bottom = 12.dp)) {
+                if (items.isEmpty() && !Voice.active) item { IdlePrompts(ready, onPick = { t, go -> if (go) send(t) else input = t }, onShot = { attach() }) }
+                items(items, key = { it.key }) { it0 -> ChatRow(it0, onRetry = { scope.launch { AiChat.retry(c) } }, onReply = reply, onCopy = copy) }
+                if (AiChat.busy.value != null) item { ThinkingLine(AiChat.busy.value ?: "") }
+                if (Voice.active) item { LiveSpeech() }
             }
-        }
-        // 引用条：正在回复哪一条（点 ✕ 不回复了）
-        AiChat.replyTo.value?.let { r -> AiChat.quoteOf(r)?.let { q -> ReplyBar(q) { AiChat.replyTo.value = null } } }
-        // 按住说话时的提示条（正在听 / 松开取消）
-        VoiceBar()
-        // 输入：附图 + 文字 + 麦克风（按住说话） + 发送
-        Row(Modifier.fillMaxWidth().then(if (inSheet) Modifier.navigationBarsPadding() else Modifier).padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(42.dp).glassButton(CircleShape, shadow = 0.dp) { attach() }, contentAlignment = Alignment.Center) { ImageGlyph(C.Ink) }
-            Box(Modifier.weight(1f).padding(horizontal = 8.dp).liquidGlass(RoundedCornerShape(21.dp), fill = Glass.field(), shadow = 0.dp).padding(horizontal = 14.dp, vertical = 11.dp)) {
-                if (input.isEmpty()) Text(if (ready) tr("说说要改什么，或者问问课表") else tr("先在「设置」里填好 AI 接口"), fontSize = 14.sp, color = C.Faint, maxLines = 1)
-                BasicTextField(input, { input = it }, maxLines = 4, cursorBrush = SolidColor(C.Clay), textStyle = TextStyle(fontSize = 14.sp, color = C.Ink), modifier = Modifier.fillMaxWidth())
-            }
-            MicButton(enabled = true, toast = { t -> AiChat.toastUndo.value = false; AiChat.toast.value = t }, inputNow = { input })
-            Spacer(Modifier.width(8.dp))
-            val can = input.isNotBlank() && AiChat.busy.value == null && !Voice.active
-            Box(Modifier.size(42.dp).glassButton(CircleShape, tint = C.Clay, fill = if (can) C.Clay.copy(alpha = 0.85f) else C.Track.copy(alpha = 0.6f), shadow = 0.dp, enabled = can) {
-                val t = input; input = ""; scope.launch { AiChat.say(c, t) }
-            }, contentAlignment = Alignment.Center) { Text("↑", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = if (can) C.OnClay else C.Faint, style = androidx.compose.material3.LocalTextStyle.current.copy(shadow = null)) }
+            AiChat.toast.value?.let { t -> ToastLine(t) }
+            AiChat.replyTo.value?.let { r -> AiChat.quoteOf(r)?.let { q -> ReplyBar(q) { AiChat.replyTo.value = null } } }
+            TypeLine(input, ready) { input = it }
+            Caption(input, ready)
+            TideCapsule(input, edge, onAttach = { attach() }, onSend = { send(input) }, onClose = onClose)
         }
     }
 }
 
-/** 空状态：一句介绍 + 按当前页面给的建议。 */
+/** 底部的潮水：从透明渐到状态色，颜色变化时慢慢过渡。 */
 @Composable
-private fun Welcome(ready: Boolean, onChip: (String, Boolean) -> Unit, onShot: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        Text(tr("我可以帮你改课表、记待办、换皮肤和调设置，也能回答课表上的问题。改动马上生效，改完会列出改了什么，可以全部或只撤销其中几项。"),
-            fontSize = 13.sp, color = C.Soft, lineHeight = 20.sp)
-        if (!ready) Note(tr("还没设置 AI 接口：点右上角「设置」，填好接口地址、API Key 和模型。"), warm = true)
-        val todo = AiChat.from.value == "todo"
-        // (文字, 直接发送?)
-        val chips = if (todo) listOf(tr("加个待办：") to false, tr("今天有哪些待办要做？") to true, tr("把最近要交的待办置顶") to true, tr("这周有哪些待办快到期了？") to true)
-            else listOf(tr("加一节课：") to false, tr("明天有什么课？") to true, tr("加个待办：") to false, tr("换个皮肤") to true)
-        Spacer(Modifier.height(10.dp))
-        FlowRowLite {
-            for ((t, send) in chips) AiChip(t.trimEnd('：', ':')) { onChip(t, send) }
-            AiChip(tr("识别截图")) { onShot() }
+private fun TideGlow(t: Tide, m: Modifier) {
+    val target = when (t) { Tide.IDLE -> Ivory.SAND; Tide.LISTEN -> Ivory.BLUE; Tide.THINK -> Ivory.BLUSH }
+    val col by androidx.compose.animation.animateColorAsState(target, androidx.compose.animation.core.tween(700), label = "tide")
+    val k = if (C.dark) 0.38f else 1f
+    val breathe = rememberInfiniteTransition(label = "tideB").animateFloat(0.92f, 1f, infiniteRepeatable(tween(2400), RepeatMode.Reverse), label = "b")
+    Box(m.fillMaxWidth().fillMaxHeight(if (t == Tide.IDLE) 0.42f else 0.58f).graphicsLayer { alpha = if (t == Tide.IDLE) 1f else breathe.value }
+        .background(androidx.compose.ui.graphics.Brush.verticalGradient(0f to Color.Transparent, 0.55f to col.copy(alpha = 0.45f * k), 1f to col.copy(alpha = 0.95f * k))))
+}
+
+/** 顶栏：空闲时左边「对话记录」、右边「设置」；对话中左边 ⌄ / ‹，中间标题和一行小字，右边「新对话」。 */
+@Composable
+private fun AiHeader(talking: Boolean, onBack: (() -> Unit)?, onClose: () -> Unit) {
+    Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        when {
+            onBack != null -> IvoryIcon(tr("返回"), { onBack() }) { ChevronGlyph(Ivory.ink, left = true) }
+            talking -> IvoryIcon(tr("收起"), { onClose() }) { ChevronGlyph(Ivory.ink, left = false) }
+            else -> IvoryIcon(tr("对话记录"), { AiChat.open.value = false; Nav.open.value = "ai_history" }) { HistoryGlyph(Ivory.ink) }
         }
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (talking) {
+                val title = AiConvos.title(AiChat.items.map { ChatItem.saved(it) }).ifBlank { tr("新对话") }
+                Text(title, fontFamily = Ivory.serif, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ivory.ink, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                val n = AiChat.items.filterIsInstance<ChatItem.Card>().sumOf { it.changes.size - it.undone().size }
+                Text(if (n > 0) tr("改了 {0} 处", n) else tr("{0} 条消息", AiChat.items.count { it is ChatItem.User || it is ChatItem.Bot }),
+                    fontSize = 11.sp, color = Ivory.faint, maxLines = 1)
+            }
+        }
+        if (talking) IvoryIcon(tr("新对话"), { AiChat.reset() }) { NewGlyph(Ivory.ink) }
+        else IvoryIcon(tr("AI 设置"), { AiChat.open.value = false; Nav.open.value = "ai_settings" }) { SlidersGlyph(Ivory.ink) }
     }
 }
 
 @Composable
-private fun AiChip(t: String, onClick: () -> Unit) {
-    Text(t, fontSize = 13.sp, color = C.ClayDeep, modifier = Modifier.padding(end = 6.dp, top = 6.dp)
-        .glassButton(CircleShape, tint = C.Clay, shadow = 0.dp) { onClick() }.padding(horizontal = 12.dp, vertical = 7.dp))
+private fun IvoryIcon(desc: String, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Box(Modifier.size(44.dp).clip(CircleShape).semantics { contentDescription = desc }.clickable { onClick() }, contentAlignment = Alignment.Center) { content() }
 }
 
-/** 输入框上面的引用条：左边一道主色竖线 + 「回复 AI / 回复我自己」+ 那条消息的第一行 + ✕。 */
+/** 空闲：三四句大号衬线的建议（点了直接发，带冒号的填进输入框），一行「改动马上生效，改完都能撤销。」 */
+@Composable
+private fun IdlePrompts(ready: Boolean, onPick: (String, Boolean) -> Unit, onShot: () -> Unit) {
+    val todo = AiChat.from.value == "todo"
+    val prompts = if (todo) listOf(tr("今天有哪些待办要做？") to true, tr("这周有哪些待办快到期了？") to true, tr("把最近要交的待办置顶") to true, tr("加个待办：") to false)
+        else listOf(tr("明天有什么课？") to true, tr("这周有哪些待办快到期了？") to true, tr("加一节课：") to false)
+    Column(Modifier.fillMaxWidth().padding(top = 36.dp)) {
+        for ((t, go) in prompts) Text(t.trimEnd('：', ':') + if (go) "" else "…", fontFamily = Ivory.serif, fontSize = 24.sp, lineHeight = 32.sp, color = Ivory.ink,
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onPick(t, go) }.padding(vertical = 9.dp))
+        if (!todo) Text(tr("识别一张课表截图"), fontFamily = Ivory.serif, fontSize = 24.sp, lineHeight = 32.sp, color = Ivory.ink,
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onShot() }.padding(vertical = 9.dp))
+        Text(tr("改动马上生效，改完都能撤销。"), fontFamily = Ivory.serif, fontSize = 15.sp, color = Ivory.faint, modifier = Modifier.padding(top = 14.dp))
+        if (!ready) Text(tr("还没设置 AI 接口：点右上角的设置，填好接口地址、API Key 和模型。"), fontSize = 13.sp, color = Ivory.reply, lineHeight = 20.sp,
+            modifier = Modifier.padding(top = 18.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Ivory.hair.copy(alpha = 0.6f)).padding(horizontal = 14.dp, vertical = 11.dp))
+    }
+}
+
+/** 正在想：一行淡淡的衬线字 + 三个慢慢闪的点。 */
+@Composable
+private fun ThinkingLine(t: String) {
+    val a = rememberInfiniteTransition(label = "think").animateFloat(0.3f, 1f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "a")
+    Text(t, fontFamily = Ivory.serif, fontSize = 18.sp, color = Ivory.faint, modifier = Modifier.padding(top = 14.dp).graphicsLayer { alpha = a.value })
+}
+
+/** 正在说的话：大号衬线，已经认出来的字是墨色，后面一个淡淡的「…」。 */
+@Composable
+private fun LiveSpeech() {
+    val t = Voice.live.value
+    val label = when { Voice.finishing.value -> tr("正在识别…"); else -> null }
+    Column(Modifier.fillMaxWidth().padding(top = 18.dp)) {
+        Text(buildAnnotatedString {
+            withStyle(SpanStyle(color = Ivory.ink, fontWeight = FontWeight.SemiBold)) { append(t) }
+            withStyle(SpanStyle(color = Ivory.faint)) { append(if (t.isEmpty()) "……" else "…") }
+        }, fontFamily = Ivory.serif, fontSize = 23.sp, lineHeight = 33.sp)
+        if (label != null) Text(label, fontSize = 12.sp, color = Ivory.faint, modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
+/** 提示条（已复制、已改好 N 处 · 撤销）：一行衬线小字。 */
+@Composable
+private fun ToastLine(t: String) {
+    val c = LocalContext.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(t, fontFamily = Ivory.serif, fontSize = 14.sp, color = Ivory.reply, modifier = Modifier.weight(1f), maxLines = 1)
+        if (AiChat.lastBatch.value != null && AiChat.toastUndo.value) Text(tr("撤销…"), fontSize = 13.sp, color = Ivory.ink,
+            textDecoration = TextDecoration.Underline, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { AiChat.undo(c) }.padding(6.dp))
+    }
+}
+
+/** 打字的一行：衬线输入框 + 一道细线（随时都能打字，和说话一样不自动发送；点主按钮发送）。 */
+@Composable
+private fun TypeLine(input: String, ready: Boolean, onChange: (String) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 2.dp)) {
+        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            if (input.isEmpty()) Text(if (ready) tr("也可以在这里打字") else tr("先在「设置」里填好 AI 接口"), fontFamily = Ivory.serif, fontSize = 17.sp, color = Ivory.faint, maxLines = 1)
+            BasicTextField(input, onChange, maxLines = 4, cursorBrush = SolidColor(Ivory.ink),
+                textStyle = TextStyle(fontFamily = Ivory.serif, fontSize = 17.sp, lineHeight = 25.sp, color = Ivory.ink),
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "ai-input" })
+        }
+        Box(Modifier.fillMaxWidth().height(0.8.dp).background(Ivory.hair))
+    }
+}
+
+/** 胶囊上面的一行小字：现在能做什么。 */
+@Composable
+private fun Caption(input: String, ready: Boolean) {
+    val t = when {
+        AiChat.busy.value != null -> AiChat.busy.value ?: tr("正在想…")
+        Voice.finishing.value -> tr("正在识别…")
+        Voice.recording.value && Voice.armed.value -> tr("松开手指，取消这次输入")
+        Voice.recording.value && Voice.latched.value -> tr("正在听 · 再点一下结束")
+        Voice.recording.value -> tr("正在听 · 松开结束，上滑取消")
+        input.isNotBlank() -> tr("点 ↑ 发送")
+        !ready -> tr("先在右上角的设置里填好 AI 接口")
+        else -> tr("轻点说话，按住也行")
+    }
+    Text(t, fontSize = 13.sp, color = Ivory.reply, textAlign = TextAlign.Center, maxLines = 1,
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp))
+}
+
+/**
+ * 半透明胶囊里的三个 66dp 圆：＋（识别截图）、墨色主按钮、✕（收起）。
+ * 主按钮：有字 → ↑ 发送；在想 → 一个小方块（等它回完）；不然是麦克风：轻点开始说、再点结束；按住说、松开结束、上滑取消。
+ */
+@Composable
+private fun TideCapsule(input: String, edge: Boolean, onAttach: () -> Unit, onSend: () -> Unit, onClose: () -> Unit) {
+    Box(Modifier.fillMaxWidth().then(if (edge) Modifier.navigationBarsPadding() else Modifier).padding(bottom = 14.dp), contentAlignment = Alignment.Center) {
+        Row(Modifier.clip(CircleShape).background(Color.White.copy(alpha = if (C.dark) 0.10f else 0.55f))
+            .border(1.dp, Color.White.copy(alpha = if (C.dark) 0.12f else 0.8f), CircleShape).padding(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(66.dp).clip(CircleShape).background(Ivory.paper.copy(alpha = 0.92f)).semantics { contentDescription = tr("识别截图") }.clickable { onAttach() },
+                contentAlignment = Alignment.Center) { PlusGlyph(Ivory.ink, 20.dp) }
+            CentreButton(input, onSend)
+            Box(Modifier.size(66.dp).clip(CircleShape).background(Ivory.paper.copy(alpha = 0.92f)).semantics { contentDescription = tr("收起") }.clickable { onClose() },
+                contentAlignment = Alignment.Center) { CrossGlyph(Ivory.ink) }
+        }
+    }
+}
+
+/** 主按钮（手势和原来的「按住说话」同一套流程：先要模型、再要麦克风权限；识别出的字进输入框，不自动发送）。 */
+@Composable
+private fun CentreButton(input: String, onSend: () -> Unit) {
+    val c = LocalContext.current
+    val cancelPx = with(LocalDensity.current) { 72.dp.toPx() }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        Voice.markAsked(c)
+        if (ok) { AiChat.toastUndo.value = false; AiChat.toast.value = tr("可以了，轻点主按钮说话") }
+        else if (Voice.perm(c) == MicPerm.BLOCKED) Voice.dialog.value = "blocked"
+        else { AiChat.toastUndo.value = false; AiChat.toast.value = tr("没有麦克风权限，用不了语音输入") }
+    }
+    val toast: (String) -> Unit = { t -> AiChat.toastUndo.value = false; AiChat.toast.value = t }
+    val inputNow by rememberUpdatedState(input)
+    val sendNow by rememberUpdatedState(onSend)
+    val busy = AiChat.busy.value != null
+    val rec = Voice.recording.value
+    val mode = when { busy -> 2; rec || Voice.finishing.value -> 1; input.isNotBlank() -> 3; else -> 0 }   // 0 麦克风 1 在听 2 在想 3 发送
+    val pulse = rememberInfiniteTransition(label = "mic").animateFloat(1f, 1.07f, infiniteRepeatable(tween(560), RepeatMode.Reverse), label = "p")
+    Box(Modifier.size(66.dp).semantics { contentDescription = if (mode == 3) tr("发送") else tr("按住说话") }
+        .graphicsLayer { val k = if (rec) pulse.value else 1f; scaleX = k; scaleY = k }
+        .clip(CircleShape).background(if (Voice.armed.value) Ivory.BLUSH else Ivory.button)
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                down.consume()
+                val t0 = SystemClock.elapsedRealtime()
+                // 已经在听（轻点开始的）：这一下就是结束
+                if (Voice.recording.value) {
+                    while (true) { val ev = awaitPointerEvent(); val ch = ev.changes.firstOrNull { it.id == down.id } ?: break; if (!ch.pressed) break; ch.consume() }
+                    Voice.stop(commit = true)
+                    return@awaitEachGesture
+                }
+                if (AiChat.busy.value != null || Voice.finishing.value) {
+                    while (true) { val ev = awaitPointerEvent(); val ch = ev.changes.firstOrNull { it.id == down.id } ?: break; if (!ch.pressed) break; ch.consume() }
+                    return@awaitEachGesture
+                }
+                if (inputNow.isNotBlank()) {
+                    var up = false
+                    while (true) { val ev = awaitPointerEvent(); val ch = ev.changes.firstOrNull { it.id == down.id } ?: break; if (!ch.pressed) { up = true; break }; ch.consume() }
+                    if (up) sendNow()
+                    return@awaitEachGesture
+                }
+                val go = VoiceFlow.press(Voice.engineOk, Voice.installed(c), Voice.dl.value.busy, Voice.perm(c), Voice.active)
+                when (go) {
+                    VoiceFlow.Press.START -> { Voice.prefix = inputNow; Voice.start(c) { toast(it) } }
+                    VoiceFlow.Press.NEED_MODEL -> Voice.dialog.value = "model"
+                    VoiceFlow.Press.EXPLAIN_PERMISSION -> Voice.dialog.value = "perm"
+                    VoiceFlow.Press.PERMISSION_BLOCKED -> Voice.dialog.value = "blocked"
+                    VoiceFlow.Press.UNSUPPORTED -> toast(tr("这台手机用不了离线语音输入"))
+                    VoiceFlow.Press.BUSY -> {}
+                }
+                var isArmed = false
+                while (true) {
+                    val ev = awaitPointerEvent()
+                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!ch.pressed) break
+                    if (go == VoiceFlow.Press.START) {
+                        isArmed = VoiceFlow.cancelArmed(ch.position.y - down.position.y, cancelPx)
+                        if (Voice.armed.value != isArmed) Voice.armed.value = isArmed
+                    }
+                    ch.consume()
+                }
+                if (go == VoiceFlow.Press.START) {
+                    val held = SystemClock.elapsedRealtime() - t0
+                    when {
+                        isArmed -> Voice.stop(commit = false)
+                        // 轻点：不松手也接着听，再点一下结束
+                        held < VoiceFlow.SHORT_MS && Voice.live.value.isBlank() -> Voice.latched.value = true
+                        else -> Voice.stop(commit = true)
+                    }
+                }
+            }
+        }, contentAlignment = Alignment.Center) {
+        when (mode) {
+            1 -> Box(Modifier.size(18.dp).clip(RoundedCornerShape(4.dp)).background(Ivory.onButton))
+            2 -> CircularProgressIndicator(Modifier.size(22.dp), color = Ivory.onButton, strokeWidth = 2.dp)
+            3 -> ArrowUpGlyph(Ivory.onButton)
+            else -> WaveGlyph(Ivory.onButton)
+        }
+    }
+    when (Voice.dialog.value) {
+        "model" -> VoiceModelDialog(onClose = { Voice.dialog.value = null }, onReady = {
+            Voice.dialog.value = null
+            if (Voice.perm(c) == MicPerm.GRANTED) toast(tr("语音模型已就绪，轻点主按钮说话")) else Voice.dialog.value = "perm"
+        })
+        "perm" -> VoiceAskDialog(tr("使用麦克风"), tr("说话时，知时 AI 要用麦克风录音。声音只在这台手机上离线转成文字，不会上传，也不保存录音。"), tr("继续"),
+            onYes = { Voice.dialog.value = null; ask.launch(Manifest.permission.RECORD_AUDIO) }, onNo = { Voice.dialog.value = null })
+        "blocked" -> VoiceAskDialog(tr("麦克风权限被关掉了"), tr("要用语音输入，请在系统设置里给知时 AI 打开「麦克风」权限。"), tr("去设置"),
+            onYes = { Voice.dialog.value = null; openAppSettings(c) }, onNo = { Voice.dialog.value = null })
+    }
+}
+
+/** 输入框上面的引用条：一道竖线 + 「回复 AI / 回复我自己」+ 那条消息的第一行 + ✕。 */
 @Composable
 private fun ReplyBar(q: AiQuote, onClose: () -> Unit) {
-    Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp).fillMaxWidth().height(IntrinsicSize.Min)
-        .liquidGlass(RoundedCornerShape(14.dp), fill = Glass.field(), shadow = 0.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(3.dp).fillMaxHeight().background(C.Clay))
-        Column(Modifier.weight(1f).padding(start = 10.dp, top = 7.dp, bottom = 7.dp)) {
-            Text(if (q.fromUser) tr("回复我自己") else tr("回复 AI"), fontSize = 11.sp, color = C.ClayDeep, fontWeight = FontWeight.SemiBold)
-            Text(q.text.replace('\n', ' '), fontSize = 13.sp, color = C.Soft, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    Row(Modifier.padding(start = 26.dp, end = 18.dp, top = 4.dp).fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(Ivory.faint))
+        Column(Modifier.weight(1f).padding(start = 10.dp, top = 4.dp, bottom = 4.dp)) {
+            Text(if (q.fromUser) tr("回复我自己") else tr("回复 AI"), fontSize = 11.sp, color = Ivory.faint, fontWeight = FontWeight.SemiBold)
+            Text(q.text.replace('\n', ' '), fontFamily = Ivory.serif, fontSize = 14.sp, color = Ivory.reply, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
-        Text("✕", fontSize = 14.sp, color = C.Faint, modifier = Modifier.clip(CircleShape).clickable { onClose() }.padding(horizontal = 14.dp, vertical = 10.dp))
+        Text("✕", fontSize = 14.sp, color = Ivory.faint, modifier = Modifier.clip(CircleShape).clickable { onClose() }.padding(horizontal = 12.dp, vertical = 8.dp))
     }
 }
 
-/** 消息里显示的引用：一道竖线 + 「我 / AI」+ 最多两行原文。onClay = 画在用户的主色气泡里。 */
+/** 消息里显示的引用：一道竖线 + 「我 / AI」+ 最多两行原文。 */
 @Composable
-private fun QuoteChip(q: AiQuote, onClay: Boolean) {
-    val fg = if (onClay) C.OnClay else C.Soft
-    Row(Modifier.padding(bottom = 6.dp).height(IntrinsicSize.Min).clip(RoundedCornerShape(10.dp)).background((if (onClay) C.OnClay else C.Clay).copy(alpha = 0.14f))) {
-        Box(Modifier.width(3.dp).fillMaxHeight().background(fg.copy(alpha = 0.55f)))
-        Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
-            Text(if (q.fromUser) tr("我") else tr("AI"), fontSize = 11.sp, color = fg.copy(alpha = 0.9f), fontWeight = FontWeight.SemiBold,
-                style = androidx.compose.material3.LocalTextStyle.current.copy(shadow = null))
-            Text(q.text, fontSize = 12.sp, color = fg.copy(alpha = 0.85f), lineHeight = 17.sp, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                style = androidx.compose.material3.LocalTextStyle.current.copy(shadow = null))
+private fun QuoteChip(q: AiQuote) {
+    Row(Modifier.padding(bottom = 6.dp).height(IntrinsicSize.Min)) {
+        Box(Modifier.width(2.dp).fillMaxHeight().background(Ivory.hair))
+        Column(Modifier.padding(start = 8.dp)) {
+            Text(if (q.fromUser) tr("我") else tr("AI"), fontSize = 11.sp, color = Ivory.faint, fontWeight = FontWeight.SemiBold)
+            Text(q.text, fontFamily = Ivory.serif, fontSize = 13.sp, color = Ivory.faint, lineHeight = 18.sp, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
     }
 }
@@ -448,7 +642,7 @@ private fun QuoteChip(q: AiQuote, onClay: Boolean) {
  * 能回复的一条消息：长按出「回复 / 复制」，往右滑过一段距离松手也是回复（滑的时候左边露出 ↩）。
  */
 @Composable
-private fun Replyable(onReply: () -> Unit, copyText: String?, onCopy: (String) -> Unit, alignEnd: Boolean = false, content: @Composable () -> Unit) {
+private fun Replyable(onReply: () -> Unit, copyText: String?, onCopy: (String) -> Unit, content: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -462,8 +656,8 @@ private fun Replyable(onReply: () -> Unit, copyText: String?, onCopy: (String) -
         if (before < trig && dx >= trig) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
     }
     Box(Modifier.fillMaxWidth()) {
-        if (dx > 2f) Text("↩", fontSize = 18.sp, color = C.ClayDeep, fontWeight = FontWeight.Bold,
-            modifier = Modifier.align(Alignment.CenterStart).padding(start = 6.dp).graphicsLayer { alpha = (dx / trig).coerceIn(0f, 1f); val k = 0.6f + 0.4f * (dx / trig).coerceIn(0f, 1f); scaleX = k; scaleY = k })
+        if (dx > 2f) Text("↩", fontSize = 18.sp, color = Ivory.faint, fontWeight = FontWeight.Bold,
+            modifier = Modifier.align(Alignment.CenterStart).graphicsLayer { alpha = (dx / trig).coerceIn(0f, 1f); val k = 0.6f + 0.4f * (dx / trig).coerceIn(0f, 1f); scaleX = k; scaleY = k })
         Box(Modifier.fillMaxWidth().offset { androidx.compose.ui.unit.IntOffset(dx.toInt(), 0) }
             .draggable(drag, Orientation.Horizontal, onDragStopped = {
                 if (dx >= trig) reply.value()
@@ -471,8 +665,7 @@ private fun Replyable(onReply: () -> Unit, copyText: String?, onCopy: (String) -
             })
             .pointerInput(Unit) { detectTapGestures(onLongPress = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); menu = true }) }) {
             content()
-            // 菜单贴着这条消息那一侧弹出（自己的话在右边，AI 的在左边）
-            Box(Modifier.align(if (alignEnd) Alignment.BottomEnd else Alignment.BottomStart)) {
+            Box(Modifier.align(Alignment.BottomStart)) {
                 androidx.compose.material3.DropdownMenu(menu, { menu = false }) {
                     androidx.compose.material3.DropdownMenuItem(text = { Text(tr("回复"), fontSize = 14.sp, color = C.Ink) }, onClick = { menu = false; reply.value() })
                     if (copyText != null) androidx.compose.material3.DropdownMenuItem(text = { Text(tr("复制"), fontSize = 14.sp, color = C.Ink) }, onClick = { menu = false; onCopy(copyText) })
@@ -482,68 +675,167 @@ private fun Replyable(onReply: () -> Unit, copyText: String?, onCopy: (String) -
     }
 }
 
+/** 对话里的一条：用户的话是半粗的墨色衬线，AI 的回复是常规的暖灰衬线；改好了的一批是一张回执。 */
 @Composable
-private fun ChatRow(it: ChatItem, onRetry: () -> Unit, onUndo: (ChatItem.Card) -> Unit,
-                    onReply: (ChatItem) -> Unit, onCopy: (String) -> Unit) {
+private fun ChatRow(it: ChatItem, onRetry: () -> Unit, onReply: (ChatItem) -> Unit, onCopy: (String) -> Unit) {
     when (it) {
-        is ChatItem.User -> Replyable({ onReply(it) }, it.text, onCopy, alignEnd = true) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.End) {
-                Column(Modifier.widthIn(max = 280.dp).clip(RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp)).background(C.Clay.copy(alpha = 0.88f)).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    it.quote?.let { q -> QuoteChip(q, onClay = true) }
-                    Text(it.text, fontSize = 14.sp, color = C.OnClay, lineHeight = 20.sp, style = androidx.compose.material3.LocalTextStyle.current.copy(shadow = null))
-                }
+        is ChatItem.User -> Replyable({ onReply(it) }, it.text, onCopy) {
+            Column(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 4.dp)) {
+                it.quote?.let { q -> QuoteChip(q) }
+                Text(it.text, fontFamily = Ivory.serif, fontSize = 22.sp, lineHeight = 31.sp, fontWeight = FontWeight.SemiBold, color = Ivory.ink)
             }
         }
         is ChatItem.Bot -> Replyable({ onReply(it) }, it.text, onCopy) {
-            Text(it.text, fontSize = 14.sp, color = C.Ink, lineHeight = 21.sp,
-                modifier = Modifier.padding(vertical = 4.dp).widthIn(max = 320.dp).clip(RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp)).background(C.Card.copy(alpha = 0.7f)).padding(horizontal = 12.dp, vertical = 8.dp))
+            Text(it.text, fontFamily = Ivory.serif, fontSize = 19.sp, lineHeight = 29.sp, color = Ivory.reply, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
         }
-        is ChatItem.Info -> Text(it.text, fontSize = 12.sp, color = C.SageInk, lineHeight = 18.sp, modifier = Modifier.padding(vertical = 4.dp))
-        is ChatItem.Error -> Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(14.dp)).background(C.ClayPale).padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(it.text, fontSize = 13.sp, color = C.ClayDeep, lineHeight = 19.sp, modifier = Modifier.weight(1f))
-            if (it.retry) Text(tr("重试"), fontSize = 13.sp, color = C.Ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onRetry() }.padding(6.dp))
+        is ChatItem.Info -> Text(it.text, fontFamily = Ivory.serif, fontSize = 15.sp, color = Ivory.faint, lineHeight = 22.sp, modifier = Modifier.padding(vertical = 6.dp))
+        is ChatItem.Error -> Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            Text(it.text, fontFamily = Ivory.serif, fontSize = 17.sp, color = Ivory.reply, lineHeight = 25.sp)
+            if (it.retry) Text(tr("重试"), fontSize = 14.sp, color = Ivory.ink, textDecoration = TextDecoration.Underline,
+                modifier = Modifier.padding(top = 4.dp).clip(RoundedCornerShape(6.dp)).clickable { onRetry() }.padding(vertical = 4.dp))
         }
-        is ChatItem.Card -> Replyable({ onReply(it) }, null, onCopy) { ChangesCard(it, onUndo) }
+        is ChatItem.Card -> Replyable({ onReply(it) }, null, onCopy) { Receipt(it) }
     }
 }
 
-/** 改好了的一批：每项改动的前后对比（旧值划掉、新值加粗）；撤销过的那项整项划掉；还在这次进程里的可以点「撤销…」自定义撤回。 */
+/**
+ * 改动回执：每项改动一行（左边 3dp 的色条：课表 = 珊瑚、待办 = 沙色、其他 = 蓝；标题一行 + 前后对比一行），
+ * 每行右边「撤销」，最下面「全部撤销」。撤销走原来的撤销逻辑（UndoCenter / UndoDeps）：只撤这一项会连带后面又改过同一样东西的，
+ * 这种情况打开撤销列表让人看清楚再撤。从对话记录读回来的回执不能再撤销，只显示最后的状态。
+ */
 @Composable
-private fun ChangesCard(card: ChatItem.Card, onUndo: (ChatItem.Card) -> Unit) {
+private fun Receipt(card: ChatItem.Card) {
+    val c = LocalContext.current
+    val scope = rememberCoroutineScope()
     val st = card.state()
     val undone = card.undone()
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).liquidGlass(RoundedCornerShape(20.dp), tint = C.Clay, shadow = 0.dp).padding(14.dp)) {
-        Text(when (st) {
-            ChatItem.APPLIED -> tr("已改好 {0} 处", card.changes.size); ChatItem.PARTIAL -> tr("已撤销 {0} 处，留着 {1} 处", undone.size, card.changes.size - undone.size)
-            ChatItem.CANCELLED, ChatItem.PENDING -> tr("已取消"); else -> tr("已撤销")
-        }, fontSize = 12.sp, color = if (st == ChatItem.APPLIED) C.ClayDeep else C.Faint, fontWeight = FontWeight.SemiBold)
+    val b = card.batch
+    val running = UndoCenter.busy.value
+    Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp)) {
         card.changes.forEachIndexed { i, ch ->
             val gone = i in undone || st == ChatItem.UNDONE || st == ChatItem.CANCELLED
-            Text(ch.title, fontSize = 15.sp, color = if (gone) C.Faint else C.Ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp),
-                textDecoration = if (gone) TextDecoration.LineThrough else null)
-            if (!gone) for (l in ch.lines) Row(Modifier.padding(top = 3.dp)) {
-                Text(l.label, fontSize = 12.sp, color = C.Faint, modifier = Modifier.width(84.dp))
-                Column(Modifier.weight(1f)) {
-                    if (l.before != null) Text(l.before, fontSize = 13.sp, color = C.Soft, textDecoration = TextDecoration.LineThrough)
-                    if (l.after != null) Text((if (l.before != null) "→ " else "+ ") + l.after, fontSize = 13.sp, color = C.Ink, fontWeight = FontWeight.Medium)
+            Box(Modifier.fillMaxWidth().height(0.8.dp).background(Ivory.hair))
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = 12.dp), verticalAlignment = Alignment.Top) {
+                Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(Ivory.sliver(card.kinds.getOrElse(i) { ChangeKind.OTHER }).copy(alpha = if (gone) 0.35f else 1f)))
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text(ch.title, fontFamily = Ivory.serif, fontSize = 18.sp, lineHeight = 25.sp, color = if (gone) Ivory.faint else Ivory.ink,
+                        textDecoration = if (gone) TextDecoration.LineThrough else null)
+                    val meta = receiptMeta(ch)
+                    if (meta.isNotEmpty()) Text(meta, fontSize = 12.sp, lineHeight = 17.sp, color = Ivory.faint, maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
                 }
+                if (gone) Text(tr("已撤销"), fontSize = 13.sp, color = Ivory.faint, modifier = Modifier.padding(start = 10.dp, top = 3.dp))
+                else if (b != null) Text(tr("撤销"), fontSize = 13.sp, color = Ivory.reply, textDecoration = TextDecoration.Underline,
+                    modifier = Modifier.padding(start = 10.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = !running) {
+                        val v = b.view()
+                        val need = UndoDeps.close(v, setOf(i))
+                        if (need.size > 1) AiChat.undo(c, b, setOf(i))   // 还连着后面的改动：打开列表，看清楚一起撤销哪几项
+                        else { AiChat.hookUndo(c); scope.launch { UndoCenter.run(c, b, need) } }
+                    }.padding(horizontal = 2.dp, vertical = 3.dp))
             }
         }
-        if (card.failed > 0) Text(tr("{0} 项没法执行，已跳过", card.failed), fontSize = 11.sp, color = C.Faint, modifier = Modifier.padding(top = 6.dp))
-        if (card.batch != null && card.batch.left > 0)
-            Text(tr("撤销…"), fontSize = 13.sp, color = C.ClayDeep, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp).clip(RoundedCornerShape(8.dp)).clickable { onUndo(card) }.padding(6.dp))
+        Box(Modifier.fillMaxWidth().height(0.8.dp).background(Ivory.hair))
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (b != null && b.left > 0) Text(tr("全部撤销"), fontSize = 13.sp, color = Ivory.reply, textDecoration = TextDecoration.Underline,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(enabled = !running) { AiChat.hookUndo(c); scope.launch { UndoCenter.run(c, b, UndoDeps.all(b.view())) } }
+                    .padding(vertical = 3.dp))
+            else Text(when (st) {
+                ChatItem.APPLIED -> tr("已改好 {0} 处", card.changes.size)
+                ChatItem.PARTIAL -> tr("已撤销 {0} 处，留着 {1} 处", undone.size, card.changes.size - undone.size)
+                ChatItem.CANCELLED, ChatItem.PENDING -> tr("已取消")
+                else -> tr("已撤销")
+            }, fontSize = 13.sp, color = Ivory.faint)
+            Spacer(Modifier.weight(1f))
+            if (card.failed > 0) Text(tr("{0} 项没法执行，已跳过", card.failed), fontSize = 12.sp, color = Ivory.faint)
+        }
     }
 }
 
-/** 附图按钮的小图标：一张照片（框 + 山 + 太阳）。 */
+/** 回执里一项的第二行：前后对比（「教室 三舍 C302 → 一舍 B201」，新加的只写新值）。 */
+private fun receiptMeta(ch: AiChange): String = ch.lines.take(3).joinToString(" · ") { l ->
+    when {
+        l.before != null && l.after != null -> "${l.label} ${l.before} → ${l.after}"
+        l.after != null -> "${l.label} ${l.after}"
+        l.before != null -> "${l.label} ${l.before}"
+        else -> l.label
+    }
+}
+
+// ---- 小图标（细线，跟字一样的墨色） ----
+
 @Composable
-private fun ImageGlyph(col: Color) {
-    Canvas(Modifier.size(20.dp)) {
+private fun ChevronGlyph(col: Color, left: Boolean) {
+    Canvas(Modifier.size(18.dp)) {
         val w = size.width; val sw = w * 0.09f
-        drawRoundRect(col, Offset(w * 0.1f, w * 0.18f), androidx.compose.ui.geometry.Size(w * 0.8f, w * 0.64f), androidx.compose.ui.geometry.CornerRadius(w * 0.12f), style = Stroke(sw))
-        val p = Path().apply { moveTo(w * 0.18f, w * 0.74f); lineTo(w * 0.42f, w * 0.46f); lineTo(w * 0.58f, w * 0.62f); lineTo(w * 0.68f, w * 0.52f); lineTo(w * 0.84f, w * 0.74f) }
-        drawPath(p, col, style = Stroke(sw))
-        drawCircle(col, w * 0.07f, Offset(w * 0.66f, w * 0.34f))
+        if (left) {
+            drawLine(col, Offset(w * 0.62f, w * 0.2f), Offset(w * 0.32f, w * 0.5f), sw, StrokeCap.Round)
+            drawLine(col, Offset(w * 0.32f, w * 0.5f), Offset(w * 0.62f, w * 0.8f), sw, StrokeCap.Round)
+        } else {
+            drawLine(col, Offset(w * 0.2f, w * 0.38f), Offset(w * 0.5f, w * 0.66f), sw, StrokeCap.Round)
+            drawLine(col, Offset(w * 0.5f, w * 0.66f), Offset(w * 0.8f, w * 0.38f), sw, StrokeCap.Round)
+        }
+    }
+}
+
+@Composable
+fun HistoryGlyph(col: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        val w = size.width; val sw = w * 0.08f
+        drawArc(col, 200f, 290f, false, Offset(w * 0.14f, w * 0.14f), androidx.compose.ui.geometry.Size(w * 0.72f, w * 0.72f), style = Stroke(sw, cap = StrokeCap.Round))
+        drawLine(col, Offset(w * 0.12f, w * 0.28f), Offset(w * 0.18f, w * 0.44f), sw, StrokeCap.Round)
+        drawLine(col, Offset(w * 0.18f, w * 0.44f), Offset(w * 0.33f, w * 0.38f), sw, StrokeCap.Round)
+        drawLine(col, Offset(w * 0.5f, w * 0.32f), Offset(w * 0.5f, w * 0.52f), sw, StrokeCap.Round)
+        drawLine(col, Offset(w * 0.5f, w * 0.52f), Offset(w * 0.63f, w * 0.6f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun SlidersGlyph(col: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        val w = size.width; val sw = w * 0.08f
+        drawLine(col, Offset(w * 0.12f, w * 0.34f), Offset(w * 0.88f, w * 0.34f), sw, StrokeCap.Round)
+        drawLine(col, Offset(w * 0.12f, w * 0.68f), Offset(w * 0.88f, w * 0.68f), sw, StrokeCap.Round)
+        drawCircle(Ivory.paper, w * 0.1f, Offset(w * 0.64f, w * 0.34f)); drawCircle(col, w * 0.1f, Offset(w * 0.64f, w * 0.34f), style = Stroke(sw))
+        drawCircle(Ivory.paper, w * 0.1f, Offset(w * 0.36f, w * 0.68f)); drawCircle(col, w * 0.1f, Offset(w * 0.36f, w * 0.68f), style = Stroke(sw))
+    }
+}
+
+@Composable
+private fun NewGlyph(col: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        val w = size.width; val sw = w * 0.08f
+        drawRoundRect(col, Offset(w * 0.14f, w * 0.18f), androidx.compose.ui.geometry.Size(w * 0.66f, w * 0.66f), androidx.compose.ui.geometry.CornerRadius(w * 0.14f), style = Stroke(sw))
+        drawLine(Ivory.paper, Offset(w * 0.5f, w * 0.18f), Offset(w * 0.8f, w * 0.18f), sw * 2.2f)
+        drawLine(Ivory.paper, Offset(w * 0.8f, w * 0.18f), Offset(w * 0.8f, w * 0.5f), sw * 2.2f)
+        drawLine(col, Offset(w * 0.45f, w * 0.55f), Offset(w * 0.86f, w * 0.14f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun CrossGlyph(col: Color) {
+    Canvas(Modifier.size(18.dp)) {
+        val w = size.width; val sw = w * 0.1f
+        drawLine(col, Offset(w * 0.18f, w * 0.18f), Offset(w * 0.82f, w * 0.82f), sw, StrokeCap.Round)
+        drawLine(col, Offset(w * 0.82f, w * 0.18f), Offset(w * 0.18f, w * 0.82f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun ArrowUpGlyph(col: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        val w = size.width; val sw = w * 0.1f
+        drawLine(col, Offset(w * 0.5f, w * 0.84f), Offset(w * 0.5f, w * 0.18f), sw, StrokeCap.Round)
+        drawLine(col, Offset(w * 0.22f, w * 0.44f), Offset(w * 0.5f, w * 0.16f), sw, StrokeCap.Round)
+        drawLine(col, Offset(w * 0.78f, w * 0.44f), Offset(w * 0.5f, w * 0.16f), sw, StrokeCap.Round)
+    }
+}
+
+/** 声波：五道竖线（说话）。 */
+@Composable
+fun WaveGlyph(col: Color, size: Dp = 22.dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width; val sw = w * 0.085f
+        val hs = floatArrayOf(0.22f, 0.5f, 0.74f, 0.5f, 0.22f)
+        for (k in 0..4) { val x = w * (0.18f + 0.16f * k); val h = w * hs[k] / 2; drawLine(col, Offset(x, w / 2 - h), Offset(x, w / 2 + h), sw, StrokeCap.Round) }
     }
 }

@@ -36,7 +36,7 @@ android {
         targetSdk = 35
         val run = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionCode = run
-        versionName = "ai-$run"
+        versionName = "next-$run"
         // 测试机（模拟器）是 x86：传 -PallAbi 时不过滤
         if (!project.hasProperty("allAbi")) ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         // 预览版（非 main 分支的 CI 构建传 -Ppreview）：完全关掉应用内更新，不查、不提示、不下载正式版
@@ -45,6 +45,15 @@ android {
         buildConfigField("boolean", "HOOKS", "false")
     }
     signingConfigs {
+        // 知时 AI Next（预览仓库 zhishi-ai-next）：仓库里提交了一把只给预览包用的密钥（next-preview.p12，密码 ***REMOVED***），
+        // 这样每次 CI 打的包签名一样，可以覆盖安装。它和知时 AI 的正式密钥无关；有 KS_FILE 时仍用正式密钥。
+        create("next") {
+            storeFile = file("next-preview.p12")
+            storePassword = "***REMOVED***"
+            keyAlias = "next"
+            keyPassword = "***REMOVED***"
+            storeType = "pkcs12"
+        }
         create("rel") {
             // 知时 AI 自己的签名密钥（和知时不同）：CI 从 Actions secret 还原，仓库里没有
             storeFile = file(System.getenv("KS_FILE") ?: "../zhishi-ai.p12")
@@ -59,14 +68,17 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("rel")
+            signingConfig = signingConfigs.getByName(if (System.getenv("KS_FILE")?.let { file(it).isFile } == true) "rel" else "next")
+            // Next 预览版：包名加 .next，和知时 AI 正式版同时装（数据、提醒、小部件都分开）
+            applicationIdSuffix = ".next"
         }
-        debug { buildConfigField("boolean", "HOOKS", "true") }
+        debug { buildConfigField("boolean", "HOOKS", "true"); applicationIdSuffix = ".next" }
         // qa：和 release 一样经过 R8 混淆 / 优化（不可调试），但用调试签名、带测试钩子——冒烟测试用它在「混淆后的正式版代码」上跑崩溃排查
         create("qa") {
             initWith(getByName("release"))
             signingConfig = signingConfigs.getByName("debug")
             buildConfigField("boolean", "HOOKS", "true")
+            applicationIdSuffix = ".next"
             matchingFallbacks += listOf("release")
         }
     }

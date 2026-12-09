@@ -135,7 +135,8 @@ fun App() {
             transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(140)) },
             label = "screen"
         ) { s ->
-            Box(Modifier.fillMaxSize().systemBarsPadding()) {
+            // AI 的两页（对话记录、整页对话）是整屏的象牙纸，自己让开状态栏
+            Box(Modifier.fillMaxSize().then(if (s == "ai_history" || s == "ai_convo") Modifier.navigationBarsPadding() else Modifier.systemBarsPadding())) {
                 when (s) {
                     "table" -> TimetableScreen()
                     "todo" -> TodoScreen()
@@ -144,7 +145,7 @@ fun App() {
                     "widget" -> Paged({ screen = "me" }, tr("小部件")) { WidgetScreen() }
                     "about" -> Paged({ screen = "me" }, tr("关于")) { AboutScreen() }
                     "ai_settings" -> Paged({ screen = "me" }, tr("AI 设置")) { AiSettingsScreen() }
-                    "ai_history" -> Paged({ screen = "me" }, tr("AI 对话记录")) { AiHistoryScreen(onOpen = { Nav.sub = 0; screen = "ai_convo" }) }
+                    "ai_history" -> AiHistoryScreen(onBack = { screen = "me" }, onOpen = { Nav.sub = 0; screen = "ai_convo" })
                     "ai_convo" -> AiConvoScreen(onBack = { screen = "ai_history" })
                     "me_todo" -> Paged({ screen = "me" }, tr("提醒与通知")) { MeTodoScreen() }
                     "me_backup" -> Paged({ screen = "me" }, tr("备份与分享")) { MeBackupScreen() }

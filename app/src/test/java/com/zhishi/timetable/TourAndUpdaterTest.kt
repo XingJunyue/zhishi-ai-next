@@ -16,8 +16,8 @@ class TourAndUpdaterTest {
             assertNull(Updater.latest())
             assertEquals("preview", Updater.lastError)
         }
-        assertEquals("XingJunyue/zhishi-ai", Updater.REPO)
-        assertEquals("sync", Tour.WHATS_NEW.first().id)
+        assertEquals("XingJunyue/zhishi-ai-next", Updater.REPO)
+        assertEquals("next1", Tour.WHATS_NEW.first().id)
     }
 
     @Test fun firstRunVsUpgrade() {
@@ -35,20 +35,16 @@ class TourAndUpdaterTest {
         assertEquals(Tour.WHATS_NEW.size, Tour.WHATS_NEW.map { it.id }.toSet().size)
         assertTrue(Tour.WHATS_NEW.all { it.pages.isNotEmpty() })
         assertTrue(Tour.FIRST.isNotEmpty())
-        assertTrue(Tour.WHATS_NEW.any { it.id == "skins" })
         // 教程只讲课表：不再出现守护、专注这些
         val all = (Tour.FIRST + Tour.WHATS_NEW.flatMap { it.pages }).joinToString { it.title + it.body }
         for (w in listOf("守护", "专注", "拦", "白名单", "留白")) assertFalse(w, all.contains(w))
     }
 
-    @Test fun skins() {
-        assertTrue(Skins.ALL.size >= 6)
-        assertEquals(Skins.ALL.size, Skins.ALL.map { it.id }.toSet().size)
-        assertEquals("chunyu", Skins.byId(null).id)
-        assertEquals("chunyu", Skins.byId("nope").id)
-        for (s in Skins.ALL) { assertFalse(s.light.dark); assertTrue(s.dark.dark) }
-        assertFalse(Skins.darkFor(1, true)); assertTrue(Skins.darkFor(2, false))
-        assertTrue(Skins.darkFor(0, true)); assertFalse(Skins.darkFor(0, false))
+    /** 没有皮肤了：只有深浅三种。 */
+    @Test fun lookModes() {
+        assertEquals(3, Look.MODES.size)
+        assertFalse(Look.darkFor(1, true)); assertTrue(Look.darkFor(2, false))
+        assertTrue(Look.darkFor(0, true)); assertFalse(Look.darkFor(0, false))
     }
 
     private fun i18n(lang: String): JSONObject =
@@ -62,7 +58,7 @@ class TourAndUpdaterTest {
             .flatMap { f -> Regex("\\btr\\(\"((?:[^\"\\\\]|\\\\.)*)\"").findAll(f.readText()).map { it.groupValues[1].replace("\\n", "\n").replace("\\\"", "\"") } }
             .filter { it.isNotBlank() && !it.contains("$") }.toSet()
         val keys = lits + (Tour.FIRST + Tour.WHATS_NEW.flatMap { it.pages }).flatMap { listOf(it.title, it.body) } +
-            Skins.ALL.flatMap { listOf(it.name, it.poem) } + Skins.MODES + Jw.KINDS.flatMap { listOf(it.name, it.note) }.filter { it.isNotEmpty() }
+            Look.MODES + Jw.KINDS.flatMap { listOf(it.name, it.note) }.filter { it.isNotEmpty() }
         for (lang in listOf("en", "fr", "ja", "ko", "de", "es")) {
             val j = i18n(lang)
             val missing = keys.filter { !j.has(it) || j.optString(it).isBlank() }

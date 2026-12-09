@@ -15,8 +15,11 @@ import org.json.JSONObject
 /** 引用：回复对话里的哪一条（fromUser = 引用的是用户自己发的）。 */
 data class AiQuote(val fromUser: Boolean, val text: String)
 
-/** 存下来的确认卡片：只有给人看的改动和最后的状态。 */
-data class SavedCard(val changes: List<AiChange>, val failed: Int, val state: Int, val undone: Set<Int> = emptySet())
+/**
+ * 存下来的确认卡片：只有给人看的改动和最后的状态。kinds = 每项改动动的是什么（course / todo / other，和 changes 一一对应，
+ * 界面上回执左边的色条、对话记录的筛选用；老对话里没有这一项，界面按标题猜）。
+ */
+data class SavedCard(val changes: List<AiChange>, val failed: Int, val state: Int, val undone: Set<Int> = emptySet(), val kinds: List<String> = emptyList())
 
 /** 对话里的一项（存储用）。 */
 data class SavedItem(val kind: String, val text: String = "", val quote: AiQuote? = null, val images: Int = 0, val card: SavedCard? = null, val retry: Boolean = false)
@@ -102,6 +105,7 @@ object AiConvos {
         if (i.retry) j.put("r", true)
         i.card?.let { c ->
             if (c.undone.isNotEmpty()) j.put("ud", JSONArray(c.undone.sorted()))
+            if (c.kinds.isNotEmpty()) j.put("kd", JSONArray(c.kinds))
             j.put("st", c.state).put("f", c.failed).put("ch", JSONArray().also { a -> c.changes.forEach { ch ->
                 a.put(JSONObject().put("t", ch.title).put("l", JSONArray().also { la -> ch.lines.forEach { l ->
                     la.put(JSONObject().put("n", l.label).also { o -> l.before?.let { o.put("b", it) }; l.after?.let { o.put("a", it) } }) } }))
@@ -117,7 +121,8 @@ object AiConvos {
                 val la = o.optJSONArray("l") ?: JSONArray()
                 AiChange(o.optString("t"), (0 until la.length()).mapNotNull { la.optJSONObject(it) }.map { l ->
                     DiffLine(l.optString("n"), if (l.has("b")) l.optString("b") else null, if (l.has("a")) l.optString("a") else null) })
-            }, j.optInt("f"), j.optInt("st"), j.optJSONArray("ud")?.let { a -> (0 until a.length()).map { a.optInt(it) }.toSet() } ?: emptySet())
+            }, j.optInt("f"), j.optInt("st"), j.optJSONArray("ud")?.let { a -> (0 until a.length()).map { a.optInt(it) }.toSet() } ?: emptySet(),
+                j.optJSONArray("kd")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList())
         } else null
         return SavedItem(k, j.optString("t"), quoteOf(j.optJSONObject("q")), j.optInt("im"), card, j.optBoolean("r"))
     }
@@ -165,4 +170,32 @@ object AiConvos {
     /** 新增或更新一段（同 id 替换），最新的在前，最多 MAX 段。 */
     fun upsert(l: List<AiConvo>, c: AiConvo): List<AiConvo> = sorted(listOf(c) + l.filter { it.id != c.id })
     fun delete(l: List<AiConvo>, id: String): List<AiConvo> = l.filter { it.id != id }
+}
+
+/** 一项改动动的是什么：课表（课、学期、节次）/ 待办 / 其他设置。界面上回执的色条和对话记录的筛选用（纯函数，单测 AiHistoryTest）。 */
+object ChangeKind {
+    const val COURSE = "course"; const val TODO = "todo"; const val OTHER = "other"
+    /** 按撤销 key 判断：course:… / part:TERM / part:SECS = 课表，todo:… = 待办。 */
+    fun ofKeys(keys: Set<String>): String = when {
+        keys.any { it.startsWith("course:") || it == "part:TERM" || it == "part:SECS" } -> COURSE
+        keys.any { it.startsWith("todo:") } -> TODO
+        else -> OTHER
+    }
+    /** 老对话没存 kinds：按标题里的字猜（标题是当时界面语言的文字）。 */
+    fun guess(title: String): String {
+        val t = title.lowercase()
+        return when {
+            listOf("待办", "to-do", "todo", "tâche", "やること", "할 일", "aufgabe", "tarea").any { t.contains(it) } -> TODO
+            listOf("课", "学期", "节", "course", "class", "term", "period", "cours", "授業", "수업", "kurs", "clase").any { t.contains(it) } -> COURSE
+            else -> OTHER
+        }
+    }
+    fun of(card: SavedCard, i: Int): String = card.kinds.getOrNull(i)?.takeIf { it.isNotEmpty() } ?: guess(card.changes.getOrNull(i)?.title ?: "")
+    /** 一段对话算哪一类（对话记录的筛选）：动过课表 → course；动过待办 → todo；没改东西 = 问答 qa。 */
+    fun ofConvo(items: List<SavedItem>): Set<String> {
+        val cards = items.mapNotNull { it.card }
+        if (cards.isEmpty() || cards.all { it.changes.isEmpty() }) return setOf(QA)
+        return cards.flatMap { c -> c.changes.indices.map { of(c, it) } }.toSet()
+    }
+    const val QA = "qa"
 }

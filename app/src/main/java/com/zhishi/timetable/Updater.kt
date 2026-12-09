@@ -31,7 +31,7 @@ import java.net.URL
 data class Release(val code: Int, val name: String, val notes: String, val url: String)
 
 object Updater {
-    const val REPO = "XingJunyue/zhishi-ai"
+    const val REPO = "XingJunyue/zhishi-ai-next"
 
     /** 直连优先，失败再走国内加速镜像（只代理 github.com 的下载链接）。 */
     val MIRRORS = listOf("", "https://ghfast.top/", "https://gh-proxy.com/", "https://ghproxy.net/")

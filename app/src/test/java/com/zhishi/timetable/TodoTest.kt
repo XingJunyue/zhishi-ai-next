@@ -114,29 +114,6 @@ class TodoTest {
         assertEquals(0, Todos.parse("""[{"id":"x","t":"坏","or":-5}]""").single().order)
     }
 
-    // 皮肤轮换：全部随机不会选到当前这套；收藏轮换按收藏顺序一套接一套；周期按天 / 周（周一开始）
-    @Test fun skinRotation() {
-        val all = listOf("a", "b", "c")
-        for (r in 0 until 10) { val n = SkinRotation.pick(SkinRotation.ALL, emptyList(), all, "b", r); assertNotNull(n); assertNotEquals("b", n) }
-        assertNull(SkinRotation.pick(SkinRotation.ALL, emptyList(), listOf("a"), "a", 0))
-        assertNull(SkinRotation.pick(SkinRotation.OFF, all, all, "a", 0))
-        assertEquals("c", SkinRotation.pick(SkinRotation.FAV, listOf("a", "c"), all, "a", 0))
-        assertEquals("a", SkinRotation.pick(SkinRotation.FAV, listOf("a", "c"), all, "c", 0))
-        assertEquals("a", SkinRotation.pick(SkinRotation.FAV, listOf("a", "c"), all, "b", 0))   // 当前不在收藏里：从第一套开始
-        assertNull(SkinRotation.pick(SkinRotation.FAV, emptyList(), all, "a", 0))
-        assertNull(SkinRotation.pick(SkinRotation.FAV, listOf("a"), all, "a", 0))
-        assertEquals("a", SkinRotation.pick(SkinRotation.FAV, listOf("a"), all, "b", 0))
-        // 2025-11-24 是周一（epoch 天 20416）：周一到周日同一周
-        val mon = java.time.LocalDate.of(2025, 11, 24).toEpochDay()
-        assertEquals(SkinRotation.period(SkinRotation.WEEK, mon), SkinRotation.period(SkinRotation.WEEK, mon + 6))
-        assertNotEquals(SkinRotation.period(SkinRotation.WEEK, mon), SkinRotation.period(SkinRotation.WEEK, mon - 1))
-        assertTrue(SkinRotation.due(SkinRotation.DAY, mon - 1, mon)); assertFalse(SkinRotation.due(SkinRotation.DAY, mon, mon))
-        assertFalse(SkinRotation.due(SkinRotation.WEEK, SkinRotation.period(SkinRotation.WEEK, mon), mon + 3))
-        assertTrue(SkinRotation.due(SkinRotation.WEEK, SkinRotation.period(SkinRotation.WEEK, mon), mon + 7))
-        assertFalse(SkinRotation.due(SkinRotation.OPEN, -1, mon))
-        assertEquals(listOf("chunyu"), SkinRotation.parseFavs("chunyu,nope,,chunyu"))
-    }
-
     @Test fun editingTime() {
         val now = at(day, 600)
         val base = Todo("a", "交报告", created = 1)
@@ -269,44 +246,13 @@ class TodoTest {
         assertEquals(listOf("1", "2", "3"), Term.classesOn(all, -1L, 16, day).map { it.id })   // 没设开学日期：每周都上
     }
 
-    @Test fun whatsNewHasRedesign() {
-        val r = Tour.WHATS_NEW.first { it.id == "redesign" }
-        val txt = r.pages.joinToString { it.title + it.body }
-        assertTrue(txt.contains("待办") && txt.contains("日历"))
-    }
-
-    @Test fun whatsNewNewestIsTodoScroll() {
-        assertEquals("sync", Tour.WHATS_NEW.first().id)
-        val sy = Tour.WHATS_NEW.first().pages.joinToString { it.title + it.body }
-        assertTrue(sy.contains("MCP") && sy.contains("撤销") && sy.contains("默认关着") && sy.contains("小部件"))
-        val vo = Tour.WHATS_NEW.first { it.id == "voice" }.pages.joinToString { it.title + it.body }
-        assertTrue(vo.contains("麦克风") && vo.contains("按住") && vo.contains("上滑取消") && vo.contains("离线") && vo.contains("AI 设置"))
-        val ac = Tour.WHATS_NEW.first { it.id == "aichats" }.pages.joinToString { it.title + it.body }
-        assertTrue(ac.contains("AI 对话记录") && ac.contains("回复") && ac.contains("正中间"))
-        assertTrue(Tour.WHATS_NEW.any { it.id == "ai1" })
-        val pr = Tour.WHATS_NEW.first { it.id == "pinrotate" }.pages.joinToString { it.title + it.body }
-        assertTrue(pr.contains("置顶") && pr.contains("顺序") && pr.contains("皮肤轮换") && pr.contains("收藏") && pr.contains("待办小部件") && pr.contains("分开设置"))
-        val ts = Tour.WHATS_NEW.first { it.id == "todoscroll" }.pages.joinToString { it.title + it.body }
-        assertTrue(ts.contains("待办小部件") && ts.contains("滑动") && ts.contains("4×2") && ts.contains("2×2") && ts.contains("所有"))
-        val tw = Tour.WHATS_NEW.first { it.id == "todowidget" }.pages.joinToString { it.title + it.body }
-        assertTrue(tw.contains("待办小部件") && tw.contains("4×2") && tw.contains("2×2") && tw.contains("透明度"))
-        val sk = Tour.WHATS_NEW.first { it.id == "skins21" }.pages.joinToString { it.title + it.body }
-        assertTrue(sk.contains("银杏") && sk.contains("归雁"))
-        assertEquals(18, Skins.ALL.size)
-        val w = Tour.WHATS_NEW.first { it.id == "widget19" }.pages.joinToString { it.title + it.body }
-        assertTrue(w.contains("小部件") && w.contains("自启动") && w.contains("还剩"))
-        val n = Tour.WHATS_NEW.first { it.id == "notify18" }.pages.joinToString { it.title + it.body }
-        assertTrue(n.contains("待办") && n.contains("提醒") && n.contains("测试通知") && n.contains("自启动"))
-        val g3 = Tour.WHATS_NEW.first { it.id == "glass3" }.pages.joinToString { it.title + it.body }
-        assertTrue(g3.contains("小部件") && g3.contains("透明度") && g3.contains("100%") && g3.contains("滑块"))
-        val fix = Tour.WHATS_NEW.first { it.id == "fix17" }.pages.joinToString { it.title + it.body }
-        assertTrue(fix.contains("导入课表") && fix.contains("小部件") && fix.contains("闪退"))
-        val ink = Tour.WHATS_NEW.first { it.id == "ink" }.pages.joinToString { it.title + it.body }
-        assertTrue(ink.contains("书法") && ink.contains("待办") && ink.contains("跟随壁纸") && ink.contains("透明度"))
-        val txt = Tour.WHATS_NEW.first { it.id == "glass2" }.pages.joinToString { it.title + it.body }
-        assertTrue(txt.contains("液态玻璃") && txt.contains("小部件") && txt.contains("待办") && txt.contains("经典") && txt.contains("导入"))
-        val g = Tour.WHATS_NEW.first { it.id == "glass" }.pages.joinToString { it.title + it.body }
-        assertTrue(g.contains("液态玻璃"))
+    /** 知时 AI Next：新功能指引只有这一版的改版说明；教程里不再提皮肤。 */
+    @Test fun whatsNewIsTheNextRedesign() {
+        assertEquals("next1", Tour.WHATS_NEW.first().id)
+        val t = Tour.WHATS_NEW.first().pages.joinToString { it.title + it.body }
+        assertTrue(t.contains("没有皮肤") && t.contains("撤销") && t.contains("高精度识别") && t.contains("166 MB"))
+        val all = (Tour.FIRST + Tour.WHATS_NEW.flatMap { it.pages }).joinToString { it.title + it.body }
+        assertFalse(all.contains("换皮肤") || all.contains("皮肤轮换") || all.contains("插画皮肤"))
         assertEquals(Tour.WHATS_NEW.size, Tour.WHATS_NEW.map { it.id }.toSet().size)
     }
 }

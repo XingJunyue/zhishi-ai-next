@@ -1,3 +1,12 @@
+# 知时 AI Next · Zhishi AI Next
+
+> **这是知时 AI（[XingJunyue/zhishi-ai](https://github.com/XingJunyue/zhishi-ai)）的界面重做版（预览仓库）。** 内核不变（课表 / 待办 / 同步 / 教务导入 / AI 工具和撤销逻辑都是原来的），外观全部重来：
+> - 没有皮肤了：日常页面是「Native」风格（暖白底 #F6F6F4、墨色字、一个琥珀色强调 #B4791F、液态玻璃面板和浮起来的胶囊导航条），只保留浅色 / 深色；
+> - AI 助手是「Ivory Tide」风格（象牙纸、衬线字、底部的潮水颜色表示状态、改动回执每项可撤销、对话记录可筛选）；
+> - 语音输入加了可选的「高精度识别」（两遍识别：流式小模型实时出字，说完用 SenseVoice 大模型重认一遍）。
+>
+> 包名 `com.zhishi.timetable.ai.next`、应用名「知时 AI Next」，可以和知时 AI 同时安装；应用内更新已关闭。安装包在本仓库 Releases 的预发布 `next-1`（每次 CI 覆盖）。下面是原仓库的说明，个别地方（皮肤、确认卡片）已经不适用。
+
 # 知时 AI · Zhishi AI
 
 知时（[XingJunyue/zhishi](https://github.com/XingJunyue/zhishi)）的 **AI 版**：同一张课表，加上 AI 截图识别和能帮你动手的 AI 助手。和知时是两个独立的应用（包名 `com.zhishi.timetable.ai`），可以同时安装，数据、设置、提醒和小部件互不影响。AI 用你自己的接口（任何 OpenAI 兼容服务：各家云或中转站），没有自营后端、没有内置密钥。安装包在本仓库的 [Releases](https://github.com/XingJunyue/zhishi-ai/releases)（tag `ai-N`）。

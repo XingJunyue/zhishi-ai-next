@@ -1,78 +1,5 @@
 {
-  "skins": [
-    {
-      "name": "春雨",
-      "id": "chunyu"
-    },
-    {
-      "name": "宣纸",
-      "id": "xuanzhi"
-    },
-    {
-      "name": "青瓷",
-      "id": "qingci"
-    },
-    {
-      "name": "暮山",
-      "id": "mushan"
-    },
-    {
-      "name": "夜航",
-      "id": "yehang"
-    },
-    {
-      "name": "樱",
-      "id": "ying"
-    },
-    {
-      "name": "银杏",
-      "id": "yinxing"
-    },
-    {
-      "name": "松雪",
-      "id": "songxue"
-    },
-    {
-      "name": "荷风",
-      "id": "hefeng"
-    },
-    {
-      "name": "竹影",
-      "id": "zhuying"
-    },
-    {
-      "name": "幽兰",
-      "id": "youlan"
-    },
-    {
-      "name": "青绿",
-      "id": "qinglv"
-    },
-    {
-      "name": "寒梅",
-      "id": "hanmei"
-    },
-    {
-      "name": "柳月",
-      "id": "liuyue"
-    },
-    {
-      "name": "桂香",
-      "id": "guixiang"
-    },
-    {
-      "name": "海棠",
-      "id": "haitang"
-    },
-    {
-      "name": "檐雨",
-      "id": "yanyu"
-    },
-    {
-      "name": "归雁",
-      "id": "guiyan"
-    }
-  ],
+  "skins": [],
   "version": 1,
   "tools": [
     {
@@ -496,70 +423,21 @@
     },
     {
       "local_only": false,
-      "name": "set_skin",
-      "description": "Switch the app skin and/or light/dark mode. Skins are listed in the context.",
+      "name": "set_dark_mode",
+      "description": "Switch the app between light and dark mode (or follow the system).",
       "mutating": true,
       "parameters": {
         "type": "object",
-        "properties": {
-          "mode": {
-            "description": "Light/dark mode",
-            "type": "string",
-            "enum": [
-              "system",
-              "light",
-              "dark"
-            ]
-          },
-          "skin": {
-            "description": "Skin id or name",
-            "type": "string"
-          }
-        }
-      }
-    },
-    {
-      "local_only": false,
-      "name": "set_skin_rotation",
-      "description": "Skin favourites and automatic rotation.",
-      "mutating": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "mode": {
-            "description": "Rotation mode",
-            "type": "string",
-            "enum": [
-              "off",
-              "random",
-              "favorites"
-            ]
-          },
-          "favorites": {
-            "description": "Replace the whole favourites list",
-            "type": "array",
-            "items": {"type": "string"}
-          },
-          "add_favorites": {
-            "description": "Skin ids/names to add to favourites",
-            "type": "array",
-            "items": {"type": "string"}
-          },
-          "remove_favorites": {
-            "description": "Skin ids/names to remove",
-            "type": "array",
-            "items": {"type": "string"}
-          },
-          "every": {
-            "description": "How often",
-            "type": "string",
-            "enum": [
-              "launch",
-              "daily",
-              "weekly"
-            ]
-          }
-        }
+        "properties": {"mode": {
+          "description": "Light/dark mode",
+          "type": "string",
+          "enum": [
+            "system",
+            "light",
+            "dark"
+          ]
+        }},
+        "required": ["mode"]
       }
     },
     {
@@ -577,14 +455,6 @@
               "timetable",
               "todo",
               "both"
-            ]
-          },
-          "glass_color": {
-            "description": "Glass colour source (glass style only)",
-            "type": "string",
-            "enum": [
-              "wallpaper",
-              "skin"
             ]
           },
           "transparency": {

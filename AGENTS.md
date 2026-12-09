@@ -1,3 +1,17 @@
+# AGENTS.md — 知时 AI Next（XingJunyue/zhishi-ai-next）
+
+## 先读这一段：Next 和原仓库的区别（2026-12-09）
+- 这是 XingJunyue/zhishi-ai 的**界面重做版**，带着原仓库的历史分出来（从 dad96ef 开始）。用户的要求：「内核不变，外在的 UI 全部重来，不需要皮肤，液态玻璃保留，极简风；AI 助手界面要多下功夫」。**不要往原仓库 zhishi-ai 推任何东西。**
+- 包名 `com.zhishi.timetable.ai.next`（所有 build type 都加 `applicationIdSuffix = ".next"`），应用名「知时 AI Next」，可以和知时 AI 同时装；versionName `next-N`。
+- 签名：仓库里提交了一把**只给预览包用**的密钥 `app/next-preview.p12`（别名 next，密码 ***REMOVED***），CI 不需要任何 secret；有 `KS_FILE` 环境变量时仍用正式密钥。
+- CI（`.github/workflows/build.yml`）：单元测试 → release 包（永远 `-Ppreview`，应用内更新关闭；`Updater.REPO` 指向 zhishi-ai-next）→ 预发布 `next-1`（每次删掉重建，附 `zhishi-ai-next-<run>.apk`）；`shots` job 在模拟器上跑 `tools/shots.sh` 截图（失败不挡发布，artifact「shots」）。原来的 `smoke.sh` / `crashhunt.sh` 还在仓库里但没在 CI 里跑（很多步骤依赖旧界面和皮肤）；`crashhunt.yml` 删了。
+- **皮肤全部去掉**：`InkArt.kt`、`WallTint.kt`、`skin_*.webp`、皮肤选择 / 轮换界面、AI 工具 `set_skin` / `set_skin_rotation` 都删了；新增 AI 工具 `set_dark_mode`（只改深浅）。`Theme.kt` 只剩 `Look`（深浅：prefs `look` 的 `mode`）和 Native 的 `Pal`（`Look.LIGHT` / `Look.DARK`）。老数据兼容：prefs 里的 `skin` / `fav` / `rot*` 不再读来显示，只由 `LegacyLook` 原样读写，AI 状态和云同步里的 `skin` / `rotation` 块照旧透传（SyncTest、UndoTest 不变）；小部件的「玻璃颜色」不再跟随壁纸，一律用 App 配色（`WidgetStyle.followWall` = false，`tint` 仍存着）。`tools/ai-tools.json` 已按新工具重新生成（`skins` 为空）——**zhishi-cloud 的 MCP 那边还有 set_skin，没动**。
+- 颜色：`C.Clay` = 琥珀（只用在选中的导航项、「现在」的时间线 / 正在上的课、今天，2–4 处），`C.ClayDeep` 现在是墨色（原来所有「深主色字」自动变成墨色），`C.ClayPale` / `C.Sand` = well #ECECE9，`C.Track` = hairline #DCDCD8，`C.Glow` = ✦ 按钮的暖光 #F2C97A。主按钮（PrimaryButton）是墨色实心胶囊。
+- 页面：课表顶部是「第 N 周 ⌄」玻璃胶囊 + 圆按钮，下面 `NowHero`（正在上 · 课名 / 还剩 N 分钟 / 教室和下课时间 / 下一节；课间、上完、没课各有一种），整周格子装在一块液态玻璃面板里，课块是 well 色 + 墨色字，正在上的是白底 + 1.5dp 琥珀描边，上完的 45% 透明（不再有每门课的彩色，`Slot.color` 字段保留但不显示）；待办页有「今天到期 / 本周」两张小卡、分组白色面板；日历今天是暖光色圆；「我的」的外观组只有深浅。
+- AI 助手（`AiSheet.kt` 的 `AiScreen`，「Ivory Tide」）：整屏象牙纸，`Ivory` 对象是配色；底部潮水颜色 = 状态（沙 = 空闲、蓝 = 在听、珊瑚 = 在想）；胶囊里三颗 66dp 圆：＋（识别截图）、墨色主按钮（`CentreButton`：有字 = 发送、在想 = 转圈、否则麦克风：**轻点开始、再点结束**（`Voice.latched`），也能按住说、松开结束、上滑取消）、✕ 收起；输入框一直在（打字不丢）。改动回执 `Receipt`：每项一行（左边色条按 `ChangeKind`：课表 = 珊瑚、待办 = 沙、其他 = 蓝），每行「撤销」+ 底部「全部撤销」，走原来的 `UndoCenter.run` / `UndoDeps`（单项撤销会连带后面又改过同一样东西的时，改为打开撤销列表预先勾好，语义不变）。`SavedCard` 新增可选的 `kinds`（json `kd`，老对话没有就按标题猜）。对话记录 `AiHistoryScreen`：衬线标题「对话」、本月统计、筛选 全部 / 改课表 / 待办 / 问答（`ChangeKind.ofConvo`）、长按删除、底部「新对话」胶囊。
+- 语音两遍识别：流式小模型照旧实时出字；打开「高精度识别」（AI 设置底部，prefs `voice` 的 `hq`）并下载好 `SenseVoiceSpec`（Asr.kt，约 166 MB，sha256 校验，主地址 + ghfast / gh-proxy 代理，存 `filesDir/asr_sv/model`）后，说完再用 `OfflineRecognizer` + `OfflineSenseVoiceModelConfig`（language auto、use_itn）把内存里的整段录音重认一遍（`Voice.refine`，录音不落盘），认不出就保留第一遍（`TwoPass`，单测 `TwoPassTest`）。sherpa-onnx AAR 2.0.3 已带 SenseVoice，没升级。**真机上没测过。**
+- 下面是原仓库的说明，涉及皮肤、确认卡片、发布到 ai-N、smoke/crashhunt 的部分以上面为准。
+
 # AGENTS.md — 给接手知时 AI 的 agent
 
 知时 AI（Zhishi AI）是刑君越的安卓课表 App「知时」（仓库 XingJunyue/zhishi）的 **AI 版**，单独一个仓库 XingJunyue/zhishi-ai，从知时 main（build-43 + a801de1）带着历史分出来。和知时是两个应用：applicationId `com.zhishi.timetable.ai`（代码的 namespace / 包名仍是 `com.zhishi.timetable`，知时是 `com.zhishi.timetable`），应用名「知时 AI」，可以和知时、留白同时安装，数据、SharedPreferences、提醒闹钟、通知、小部件全都分开。知时本身还在用户手机上每天用：**不要动 XingJunyue/zhishi 的 main、release、CI secret 和签名。** Kotlin + Jetpack Compose。名字取自杜甫「好雨知时节」。动手前先读完这份。

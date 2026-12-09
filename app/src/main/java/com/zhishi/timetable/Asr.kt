@@ -40,6 +40,40 @@ object AsrSpec {
     fun mb(bytes: Long): String = "${(bytes + 500_000) / 1_000_000} MB"
 }
 
+/**
+ * 「高精度识别」的第二遍：SenseVoice（sherpa-onnx 的离线 OfflineRecognizer，int8，中 / 英 / 日 / 韩 / 粤自动识别，
+ * use_itn = 加标点、数字写成阿拉伯数字），k2-fsa 转换发布，模型许可见 THIRD_PARTY_NOTICES。
+ * 可选下载（约 166 MB，解出来约 237 MB），存在 filesDir/asr_sv/model；没下载就只用上面的流式小模型（原来的单遍识别）。
+ */
+object SenseVoiceSpec {
+    const val NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09"
+    const val FILE = "$NAME.tar.bz2"
+    /** 压缩包大小和 sha256：2026-12-09 从 k2-fsa 的 release 下载后自己算的。 */
+    const val SIZE = 165_783_878L
+    const val SHA256 = "7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63"
+    /** 只解出 model.int8.onnx（237 115 547）和 tokens.txt（315 894）。 */
+    const val UNPACKED = 237_431_441L
+    const val MODEL = "model.int8.onnx"
+    const val TOKENS = "tokens.txt"
+    val FILES = listOf(MODEL, TOKENS)
+    /** 语言自动判断；use_itn 打开（标点、数字）。 */
+    const val LANGUAGE = "auto"
+    const val ITN = true
+    const val PRIMARY = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$FILE"
+    /** 依次尝试：主地址 → 国内加速代理的主地址（和语音小模型同一组代理）。 */
+    fun urls(): List<String> = listOf(PRIMARY) + AsrSpec.PROXIES.map { it + PRIMARY }
+    /** 存在 filesDir 下的哪个目录（和流式小模型分开）。 */
+    const val DIR = "asr_sv"
+}
+
+/** 两遍识别的取舍（纯函数）：开了高精度、模型装好、录到的声音够长才跑第二遍；第二遍没认出字就保留第一遍的结果。 */
+object TwoPass {
+    /** 至少 0.3 秒的声音才值得重认。 */
+    const val MIN_SAMPLES = 16000 * 3 / 10
+    fun use(hqOn: Boolean, hqReady: Boolean, samples: Int): Boolean = hqOn && hqReady && samples >= MIN_SAMPLES
+    fun pick(streaming: String, refined: String?): String = refined?.trim()?.takeIf { it.isNotEmpty() } ?: streaming
+}
+
 /** 一次 HTTP 下载的响应：length < 0 = 服务器没给长度。 */
 class AsrBody(val length: Long, val stream: InputStream)
 

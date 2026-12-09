@@ -55,6 +55,10 @@ import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineRecognizer
 import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineZipformer2CtcModelConfig
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -80,6 +84,8 @@ object Voice {
     val finishing = mutableStateOf(false)
     /** 上滑过了：松开就取消。 */
     val armed = mutableStateOf(false)
+    /** 轻点开始的（手指已经松开，还在听）：再点一下结束。 */
+    val latched = mutableStateOf(false)
     /** 这次说的话（已识别的几段 + 正在说的）。 */
     val live = mutableStateOf("")
     /** 开始录时输入框里原来的字：识别出来的接在它后面，取消就还原成它。 */
@@ -102,6 +108,61 @@ object Voice {
 
     fun installer(c: Context) = AsrInstaller(File(c.filesDir, "asr"), HttpFetch)
     fun installed(c: Context): Boolean = installer(c).installed()
+
+    // ---- 高精度识别（第二遍 SenseVoice，可选下载） ----
+    /** 高精度模型的下载状态 / 装好删掉了（界面重读）。 */
+    val hqDl = mutableStateOf(AsrDl(AsrDl.Phase.IDLE))
+    val hqVer = mutableStateOf(0)
+    fun hqInstaller(c: Context, fetch: AsrFetch = HttpFetch) = AsrInstaller(File(c.filesDir, SenseVoiceSpec.DIR), fetch,
+        SenseVoiceSpec.SHA256, SenseVoiceSpec.SIZE, SenseVoiceSpec.UNPACKED, SenseVoiceSpec.FILES)
+    fun hqInstalled(c: Context): Boolean = hqInstaller(c).installed()
+    /** 「高精度识别」开关（prefs voice 的 hq，默认关）。 */
+    fun hqOn(c: Context): Boolean = try { prefs(c).getBoolean("hq", false) } catch (x: ClassCastException) { false }
+    fun setHq(c: Context, on: Boolean) { prefs(c).edit().putBoolean("hq", on).apply(); hqVer.value++; if (on && !hqInstalled(c)) downloadHq(c) }
+    @Volatile private var cancelHq = false
+    fun downloadHq(c: Context, fetch: AsrFetch = HttpFetch, urls: List<String> = SenseVoiceSpec.urls()) {
+        if (hqDl.value.busy) return
+        cancelHq = false
+        val app = c.applicationContext
+        hqDl.value = AsrDl(AsrDl.Phase.DOWNLOADING, 0, SenseVoiceSpec.SIZE)
+        Thread {
+            val r = try { hqInstaller(app, fetch).run(urls, { s -> main.post { hqDl.value = s } }, { cancelHq }) }
+            catch (t: Throwable) { Log.w(TAG, "hq download: $t"); AsrDl(AsrDl.Phase.FAILED, error = AsrDl.Err.UNPACK) }
+            main.post { hqDl.value = r; hqVer.value++ }
+        }.apply { isDaemon = true; name = "asr-hq-download" }.start()
+    }
+    fun cancelHqDownload() { cancelHq = true }
+    fun deleteHq(c: Context) {
+        synchronized(this) { off?.release(); off = null }
+        hqInstaller(c).delete()
+        hqDl.value = AsrDl(AsrDl.Phase.IDLE)
+        hqVer.value++
+    }
+    private var off: OfflineRecognizer? = null
+    /** 第二遍用的离线识别器（第一次用时加载，之后留在内存里）。 */
+    @Synchronized
+    fun offline(c: Context): OfflineRecognizer {
+        off?.let { return it }
+        val d = hqInstaller(c).modelDir
+        val cfg = OfflineRecognizerConfig(
+            featConfig = FeatureConfig(sampleRate = RATE, featureDim = 80),
+            modelConfig = OfflineModelConfig(
+                senseVoice = OfflineSenseVoiceModelConfig(model = File(d, SenseVoiceSpec.MODEL).absolutePath,
+                    language = SenseVoiceSpec.LANGUAGE, useInverseTextNormalization = SenseVoiceSpec.ITN),
+                tokens = File(d, SenseVoiceSpec.TOKENS).absolutePath, numThreads = 2),
+        )
+        return OfflineRecognizer(null, cfg).also { off = it }
+    }
+    /** 第二遍：把整段录音（只在内存里）交给 SenseVoice 重新认一遍。出错返回 null（保留第一遍的字）。 */
+    fun refine(c: Context, pcm: FloatArray, n: Int): String? = try {
+        val r = offline(c)
+        val st = r.createStream()
+        st.acceptWaveform(if (n == pcm.size) pcm else pcm.copyOf(n), RATE)
+        r.decode(st)
+        val t = r.getResult(st).text
+        st.release()
+        t
+    } catch (t: Throwable) { Log.w(TAG, "refine: $t"); null }
 
     // ---- 下载 ----
     @Volatile private var cancelDl = false
@@ -181,6 +242,13 @@ object Voice {
     private class Session(val c: Context, val onError: (String) -> Unit) {
         @Volatile var stop = false
         @Volatile var cancel = false
+        /** 这次录音的声音（16kHz 单声道，只在内存里，识别完就丢，不写文件）：开了高精度识别时第二遍用。 */
+        private var pcm = FloatArray(0)
+        private var n = 0
+        private fun keep(f: FloatArray) {
+            if (n + f.size > pcm.size) pcm = pcm.copyOf(maxOf(pcm.size * 2, n + f.size, RATE * 8))
+            System.arraycopy(f, 0, pcm, n, f.size); n += f.size
+        }
 
         @SuppressLint("MissingPermission")
         fun run() {
@@ -198,6 +266,9 @@ object Voice {
                 r0.startRecording()
                 if (r0.recordingState != AudioRecord.RECORDSTATE_RECORDING) return fail(tr("麦克风打不开，可能正被别的应用占用"))
                 val r = try { recognizer(c) } catch (t: Throwable) { Log.w(TAG, "load: $t"); return fail(tr("语音模型加载失败，可以在「AI 设置」里删掉后重新下载")) }
+                // 高精度识别：一边录一边在后台把大模型先加载好，说完就能马上第二遍
+                val hq = hqOn(c) && hqInstalled(c)
+                if (hq) Thread { try { offline(c) } catch (t: Throwable) { Log.w(TAG, "preload: $t") } }.apply { isDaemon = true; name = "asr-hq-load" }.start()
                 val st = r.createStream()
                 val buf = ShortArray(RATE / 10)
                 val segs = ArrayList<String>()
@@ -209,10 +280,12 @@ object Voice {
                 }
                 while (!stop && !cancel) {
                     if (SystemClock.elapsedRealtime() - t0 > MAX_MS) break
-                    val n = r0.read(buf, 0, buf.size)
-                    if (n < 0) break
-                    if (n == 0) continue
-                    st.acceptWaveform(FloatArray(n) { buf[it] / 32768f }, RATE)
+                    val got = r0.read(buf, 0, buf.size)
+                    if (got < 0) break
+                    if (got == 0) continue
+                    val f = FloatArray(got) { buf[it] / 32768f }
+                    st.acceptWaveform(f, RATE)
+                    if (hq) keep(f)
                     while (r.isReady(st)) r.decode(st)
                     val cur = r.getResult(st).text
                     if (r.isEndpoint(st)) { if (cur.isNotBlank()) segs += cur.trim(); r.reset(st); push("") } else push(cur)
@@ -224,14 +297,22 @@ object Voice {
                     st.inputFinished()
                     while (r.isReady(st)) r.decode(st)
                     push(r.getResult(st).text)
+                    // 第二遍：SenseVoice 认整段（带标点）；认不出或出错就留着第一遍的
+                    if (!cancel && TwoPass.use(hq, true, this.n)) {
+                        val better = refine(c, pcm, this.n)
+                        val out = TwoPass.pick(last, better)
+                        main.post { if (!cancel) live.value = out }
+                    }
                 }
+                pcm = FloatArray(0); this.n = 0
                 st.release()
             } catch (t: Throwable) {
                 Log.w(TAG, "session: $t")
                 fail(tr("语音识别出错了，再试一次"))
             } finally {
                 try { ar?.release() } catch (e: Exception) {}
-                main.post { if (session === this) { session = null; recording.value = false; finishing.value = false; armed.value = false } }
+                pcm = FloatArray(0); n = 0
+                main.post { if (session === this) { session = null; recording.value = false; finishing.value = false; armed.value = false; latched.value = false } }
             }
         }
 
@@ -243,7 +324,7 @@ object Voice {
     /** 开始录（调用前已确认有模型、有权限）。 */
     fun start(c: Context, onError: (String) -> Unit) {
         if (session != null) return
-        live.value = ""; armed.value = false
+        live.value = ""; armed.value = false; latched.value = false
         recording.value = true; finishing.value = false
         val s = Session(c.applicationContext, onError)
         session = s
@@ -253,6 +334,7 @@ object Voice {
     /** 松手：commit = 留下识别的字（再等最后一点识别完），否则取消。 */
     fun stop(commit: Boolean) {
         val s = session
+        latched.value = false
         if (s == null) { recording.value = false; finishing.value = false; armed.value = false; return }
         recording.value = false
         if (commit) { finishing.value = true; s.stop = true }
@@ -309,91 +391,6 @@ fun asrProgressText(s: AsrDl): String = when (s.phase) {
     AsrDl.Phase.IDLE -> ""
 }
 
-/**
- * 输入框旁边的麦克风：按住说话、松开结束、上滑取消；识别出的字实时写进输入框（不自动发送）。
- * 第一次用先弹下载模型的框，再说明并申请麦克风权限。
- */
-@Composable
-fun MicButton(enabled: Boolean, toast: (String) -> Unit, inputNow: () -> String) {
-    val c = LocalContext.current
-    val cancelPx = with(LocalDensity.current) { 72.dp.toPx() }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        Voice.markAsked(c)
-        if (ok) toast(tr("可以了，按住麦克风说话"))
-        else if (Voice.perm(c) == MicPerm.BLOCKED) Voice.dialog.value = "blocked"
-        else toast(tr("没有麦克风权限，用不了语音输入"))
-    }
-    val toastNow by rememberUpdatedState(toast)
-    val input by rememberUpdatedState(inputNow)
-    val on = Voice.recording.value
-    val armed = Voice.armed.value
-    val pulse = rememberInfiniteTransition(label = "mic").animateFloat(1f, 1.14f, infiniteRepeatable(tween(520), RepeatMode.Reverse), label = "p")
-    val fill = when { armed -> C.ClayDeep.copy(alpha = 0.9f); on -> C.Clay.copy(alpha = 0.85f); else -> null }
-    Box(Modifier.size(42.dp).semantics { contentDescription = tr("按住说话") }
-        .graphicsLayer { val k = if (on) pulse.value else 1f; scaleX = k; scaleY = k }
-        .liquidGlass(CircleShape, tint = C.Clay, fill = fill, shadow = 0.dp)
-        .pointerInput(enabled) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                down.consume()
-                val t0 = SystemClock.elapsedRealtime()
-                val go = if (!enabled) VoiceFlow.Press.BUSY else VoiceFlow.press(Voice.engineOk, Voice.installed(c), Voice.dl.value.busy, Voice.perm(c), Voice.active)
-                when (go) {
-                    VoiceFlow.Press.START -> { Voice.prefix = input(); Voice.start(c) { toastNow(it) } }
-                    VoiceFlow.Press.NEED_MODEL -> Voice.dialog.value = "model"
-                    VoiceFlow.Press.EXPLAIN_PERMISSION -> Voice.dialog.value = "perm"
-                    VoiceFlow.Press.PERMISSION_BLOCKED -> Voice.dialog.value = "blocked"
-                    VoiceFlow.Press.UNSUPPORTED -> toastNow(tr("这台手机用不了离线语音输入"))
-                    VoiceFlow.Press.BUSY -> {}
-                }
-                var isArmed = false
-                while (true) {
-                    val ev = awaitPointerEvent()
-                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                    if (!ch.pressed) break
-                    if (go == VoiceFlow.Press.START) {
-                        isArmed = VoiceFlow.cancelArmed(ch.position.y - down.position.y, cancelPx)
-                        if (Voice.armed.value != isArmed) Voice.armed.value = isArmed
-                    }
-                    ch.consume()
-                }
-                if (go == VoiceFlow.Press.START) {
-                    when (VoiceFlow.release(SystemClock.elapsedRealtime() - t0, isArmed, Voice.live.value)) {
-                        VoiceFlow.Release.COMMIT -> Voice.stop(commit = true)
-                        VoiceFlow.Release.CANCEL -> Voice.stop(commit = false)
-                        VoiceFlow.Release.TOO_SHORT -> { Voice.stop(commit = false); toastNow(tr("按住麦克风说话，松开结束")) }
-                    }
-                }
-            }
-        }, contentAlignment = Alignment.Center) { MicGlyph(if (fill != null) C.OnClay else C.Ink) }
-
-    when (Voice.dialog.value) {
-        "model" -> VoiceModelDialog(onClose = { Voice.dialog.value = null }, onReady = {
-            Voice.dialog.value = null
-            if (Voice.perm(c) == MicPerm.GRANTED) toast(tr("语音模型已就绪，按住麦克风说话")) else Voice.dialog.value = "perm"
-        })
-        "perm" -> VoiceAskDialog(tr("使用麦克风"), tr("按住麦克风说话时，知时 AI 要用麦克风录音。声音只在这台手机上离线转成文字，不会上传，也不保存录音。"), tr("继续"),
-            onYes = { Voice.dialog.value = null; ask.launch(Manifest.permission.RECORD_AUDIO) }, onNo = { Voice.dialog.value = null })
-        "blocked" -> VoiceAskDialog(tr("麦克风权限被关掉了"), tr("要用语音输入，请在系统设置里给知时 AI 打开「麦克风」权限。"), tr("去设置"),
-            onYes = { Voice.dialog.value = null; openAppSettings(c) }, onNo = { Voice.dialog.value = null })
-    }
-}
-
-/** 录音时输入框上面的提示条：正在听 / 松开取消。 */
-@Composable
-fun VoiceBar() {
-    if (!Voice.active) return
-    val armed = Voice.armed.value
-    val t = when { armed -> tr("松开手指，取消这次输入"); Voice.finishing.value -> tr("正在识别…"); else -> tr("正在听…松开结束，上滑取消") }
-    Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp))
-        .background(if (armed) C.ClayDeep.copy(alpha = 0.92f) else C.Ink.copy(alpha = 0.86f)).padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(if (armed) C.Cream else C.ClayPale))
-        Text(t, fontSize = 13.sp, color = C.Cream, modifier = Modifier.padding(start = 10.dp).weight(1f),
-            style = androidx.compose.material3.LocalTextStyle.current.copy(shadow = null))
-    }
-}
-
 /** 下载模型的小框：大小、「下载」、进度；失败可重试；下载时可以收起（后台继续）或取消。 */
 @Composable
 fun VoiceModelDialog(onClose: () -> Unit, onReady: () -> Unit) {
@@ -408,7 +405,7 @@ fun VoiceModelDialog(onClose: () -> Unit, onReady: () -> Unit) {
                     AsrSpec.mb(AsrSpec.SIZE), AsrSpec.mb(AsrSpec.UNPACKED)), fontSize = 14.sp, color = C.Soft, lineHeight = 20.sp)
                 if (s.busy) {
                     Spacer(Modifier.height(14.dp))
-                    LinearProgressIndicator(progress = { if (s.phase == AsrDl.Phase.DOWNLOADING) s.fraction else 1f }, color = C.Clay, trackColor = C.Track,
+                    LinearProgressIndicator(progress = { if (s.phase == AsrDl.Phase.DOWNLOADING) s.fraction else 1f }, color = C.Ink, trackColor = C.Track,
                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)))
                 }
                 if (s.phase != AsrDl.Phase.IDLE && s.phase != AsrDl.Phase.READY)
@@ -423,7 +420,7 @@ fun VoiceModelDialog(onClose: () -> Unit, onReady: () -> Unit) {
 }
 
 @Composable
-private fun VoiceAskDialog(title: String, body: String, yes: String, onYes: () -> Unit, onNo: () -> Unit) {
+fun VoiceAskDialog(title: String, body: String, yes: String, onYes: () -> Unit, onNo: () -> Unit) {
     AlertDialog(onDismissRequest = onNo, containerColor = Color.Transparent, tonalElevation = 0.dp, shape = DialogShape, modifier = dialogGlass(),
         title = { Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = C.Ink) },
         text = { Text(body, fontSize = 14.sp, color = C.Soft, lineHeight = 20.sp) },
@@ -445,7 +442,7 @@ fun VoiceSettings() {
     val has = remember(Voice.ver.value, s.phase) { Voice.installed(c) }
     val bytes = remember(Voice.ver.value, has) { if (has) Voice.installer(c).bytes() else 0L }
     var confirm by remember { mutableStateOf(false) }
-    SectionTitle(tr("语音输入（离线）"), tr("AI 助手输入框旁边的麦克风：按住说话、松开结束、上滑取消。在手机上识别，不联网、不上传。"))
+    SectionTitle(tr("语音输入（离线）"), tr("AI 助手正中间的主按钮：轻点说话、再点结束；也可以按住说、松开结束、上滑取消。在手机上识别，不联网、不上传。"))
     val status = when {
         !Voice.engineOk -> tr("这台手机用不了离线语音输入")
         has -> tr("语音模型已下载（{0}）", AsrSpec.mb(bytes))
@@ -453,7 +450,7 @@ fun VoiceSettings() {
         else -> tr("语音模型还没下载（{0}）", AsrSpec.mb(AsrSpec.SIZE))
     }
     Text(status, fontSize = 13.sp, color = if (s.phase == AsrDl.Phase.FAILED && !has) C.ClayDeep else C.Soft, lineHeight = 18.sp, modifier = Modifier.padding(start = 6.dp, top = 4.dp))
-    if (s.busy) LinearProgressIndicator(progress = { if (s.phase == AsrDl.Phase.DOWNLOADING) s.fraction else 1f }, color = C.Clay, trackColor = C.Track,
+    if (s.busy) LinearProgressIndicator(progress = { if (s.phase == AsrDl.Phase.DOWNLOADING) s.fraction else 1f }, color = C.Ink, trackColor = C.Track,
         modifier = Modifier.padding(top = 10.dp).fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)))
     Spacer(Modifier.height(10.dp))
     if (Voice.engineOk) when {
@@ -463,6 +460,50 @@ fun VoiceSettings() {
     }
     if (confirm) ConfirmDialog(tr("删除语音模型？"), tr("删掉后语音输入要重新下载模型（{0}）才能用。", AsrSpec.mb(AsrSpec.SIZE)), tr("删除"),
         onYes = { confirm = false; Voice.delete(c) }, onNo = { confirm = false })
+    if (Voice.engineOk) HqVoiceSettings()
+}
+
+/**
+ * 「高精度识别」：边说边用小模型出字，说完再用 SenseVoice 大模型把整段重新认一遍（更准、带标点）。
+ * 打开时没有模型就下载（约 166 MB，sha256 校验）；关掉就回到原来的单遍识别（模型留着，可以删）。
+ */
+@Composable
+private fun HqVoiceSettings() {
+    val c = LocalContext.current
+    val s = Voice.hqDl.value
+    val v = Voice.hqVer.value
+    val on = remember(v) { Voice.hqOn(c) }
+    val has = remember(v, s.phase) { Voice.hqInstalled(c) }
+    val bytes = remember(v, has) { if (has) Voice.hqInstaller(c).bytes() else 0L }
+    var confirm by remember { mutableStateOf(false) }
+    Spacer(Modifier.height(14.dp))
+    Toggle(tr("高精度识别"), tr("说完后用 SenseVoice 大模型把整段再认一遍，更准，还会加标点。要另外下载约 {0} 的模型，也只在手机上运行。", AsrSpec.mb(SenseVoiceSpec.SIZE)), on) { Voice.setHq(c, it) }
+    val status = when {
+        has -> tr("高精度模型已下载（{0}）", AsrSpec.mb(bytes))
+        s.busy -> hqProgressText(s)
+        s.phase == AsrDl.Phase.FAILED -> if (s.error == AsrDl.Err.SPACE) tr("手机存储空间不够，至少要留出 {0}", AsrSpec.mb(SenseVoiceSpec.SIZE + SenseVoiceSpec.UNPACKED + 16_000_000)) else asrErrorText(s.error)
+        on -> tr("高精度模型还没下载（{0}），下载好之前先用普通识别", AsrSpec.mb(SenseVoiceSpec.SIZE))
+        else -> null
+    }
+    if (status != null) Text(status, fontSize = 13.sp, color = if (s.phase == AsrDl.Phase.FAILED && !has) C.ClayDeep else C.Soft, lineHeight = 18.sp, modifier = Modifier.padding(start = 6.dp, top = 2.dp))
+    if (s.busy) LinearProgressIndicator(progress = { if (s.phase == AsrDl.Phase.DOWNLOADING) s.fraction else 1f }, color = C.Ink, trackColor = C.Track,
+        modifier = Modifier.padding(top = 10.dp).fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)))
+    Spacer(Modifier.height(10.dp))
+    when {
+        s.busy -> GhostButton(tr("取消下载"), Modifier.fillMaxWidth()) { Voice.cancelHqDownload() }
+        has -> GhostButton(tr("删除高精度模型"), Modifier.fillMaxWidth()) { confirm = true }
+        on -> GhostButton(tr("下载高精度模型（{0}）", AsrSpec.mb(SenseVoiceSpec.SIZE)), Modifier.fillMaxWidth()) { Voice.downloadHq(c) }
+    }
+    if (confirm) ConfirmDialog(tr("删除高精度模型？"), tr("删掉后语音输入只用普通识别；要用高精度识别得重新下载（{0}）。", AsrSpec.mb(SenseVoiceSpec.SIZE)), tr("删除"),
+        onYes = { confirm = false; Voice.deleteHq(c) }, onNo = { confirm = false })
+}
+
+/** 高精度模型下载进度的一行字。 */
+fun hqProgressText(s: AsrDl): String = when (s.phase) {
+    AsrDl.Phase.DOWNLOADING -> tr("已下载 {0} / {1}", AsrSpec.mb(s.done), AsrSpec.mb(s.total)) + if (s.source > 0) tr("（镜像）") else ""
+    AsrDl.Phase.VERIFYING -> tr("正在校验…")
+    AsrDl.Phase.UNPACKING -> tr("正在解压…")
+    else -> ""
 }
 
 /** 麦克风小图标：话筒 + 托架 + 底座。 */

@@ -8,3 +8,6 @@ local.properties
 # 构建时下载的 sherpa-onnx AAR（app/build.gradle.kts）
 app/libs/*.aar
 app/libs/*.part
+
+# 知时 AI Next 的预览签名（不是正式密钥，见 app/build.gradle.kts）
+!app/next-preview.p12
