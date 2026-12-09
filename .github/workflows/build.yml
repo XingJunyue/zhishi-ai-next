@@ -6,7 +6,7 @@ name: build
 #  - shots：模拟器上截图巡游（tools/shots.sh），失败不挡发布，截图作为 artifact「shots」
 on:
   push:
-    branches: [main]
+    branches: [main, fix-crash-voice]
   workflow_dispatch:
 permissions:
   contents: write

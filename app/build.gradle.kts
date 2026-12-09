@@ -4,6 +4,7 @@ import java.security.MessageDigest
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 // 离线语音输入：sherpa-onnx（k2-fsa，Apache-2.0）的 Android AAR（静态链接 onnxruntime）。
@@ -93,7 +94,9 @@ android {
     packaging { jniLibs { useLegacyPackaging = true } }
     packaging { resources { excludes += listOf("META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*") } }
     buildFeatures { compose = true; buildConfig = true }
-    composeOptions { kotlinCompilerExtensionVersion = "1.5.8" }
+    // Compose 编译器：用 Kotlin 2.0 自带的 Compose 编译器插件（org.jetbrains.kotlin.plugin.compose，跟 Kotlin 同版本）。
+    // 以前是 Kotlin 1.9.22 + 老的 Compose 编译器 1.5.8 配 Compose 运行时 1.7（BOM 2024.09.03）：编译器和运行时不配套，
+    // AI 助手发第一条消息时重组删节点就闪退（LayoutNode.onChildRemoved 空指针，模拟器上 tools/aicrash.sh 每次都能复现）。不要退回去。
 }
 dependencies {
     val bom = platform("androidx.compose:compose-bom:2024.09.03")

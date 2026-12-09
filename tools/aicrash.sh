@@ -21,8 +21,15 @@ trap 'kill $FA 2>/dev/null' EXIT
 sleep 1; adb reverse tcp:8766 tcp:8766
 hook --ez seed true --ez notour true; sleep 6
 hook --es setlang zh; sleep 10
-hook --es aifake http://127.0.0.1:8766; sleep 2
-hook --ez notour true; sleep 2
+# 换语言会重启进程：等它起来，再把假接口写进「AI 设置」，确认写进去了（AI configured）再往下
+for i in $(seq 1 20); do adb shell pidof $P > /dev/null && break; sleep 1; done
+sleep 3
+ok=0
+for t in 1 2 3; do
+  adb logcat -b main -c; hook --es aifake http://127.0.0.1:8766 --ez notour true
+  if aiwait "AI configured"; then ok=1; break; fi
+done
+[ $ok = 1 ] || { echo "AICRASH: could not configure the fake AI"; exit 1; }
 adb logcat -b main -c; hook --ez asrengine true; sleep 2; adb logcat -d -s ZhishiTest | grep "VOICE engine" | tee shots/aicrash-voice-engine.txt
 step() {  # step 名字 钩子参数…
   local n=$1; shift
@@ -30,6 +37,8 @@ step() {  # step 名字 钩子参数…
   hook "$@"; aiwait "AISAY DONE" || true
   sleep 3
   adb logcat -d -s ZhishiTest | grep "AISAY" > "shots/aicrash-$n.txt"
+  # 假接口没接上（回的是「还没设置 AI 接口」之类的错误）也算失败：这个测试要走真正的发消息 → 回复 / 改动
+  if grep -q "AISAY ERROR" "shots/aicrash-$n.txt"; then echo "AICRASH: step $n got an error reply"; cat "shots/aicrash-$n.txt"; BAD=1; fi
   adb exec-out screencap -p > "shots/aicrash-$n.png"
   echo "== $n: $(grep -c 'AISAY DONE' shots/aicrash-$n.txt) done, crashes so far: $(adb logcat -d -b crash | grep -c 'FATAL EXCEPTION')"
 }
@@ -40,5 +49,7 @@ step 3-new-convo-change --ez aireset true --es aisay "周三第5-6节加一门�
 step 4-question --es aisay "明天有什么课？"
 adb logcat -d -b crash > shots/aicrash-crash.txt
 if grep -q "FATAL EXCEPTION" shots/aicrash-crash.txt; then echo "AICRASH: APP CRASHED"; sed -n 1,40p shots/aicrash-crash.txt; exit 1; fi
+[ "${BAD:-0}" = 1 ] && { echo "AICRASH: AI replied with errors"; exit 1; }
+grep -q "AISAY CARD" shots/aicrash-2-change.txt || { echo "AICRASH: step 2 made no change card"; exit 1; }
 for n in 1-first-question 2-change 3-new-convo-change 4-question; do grep -q "AISAY DONE" shots/aicrash-$n.txt || { echo "AICRASH: step $n never finished"; exit 1; }; done
 echo "AICRASH: OK, no crash"
