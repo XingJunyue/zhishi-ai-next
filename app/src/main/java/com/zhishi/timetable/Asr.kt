@@ -259,6 +259,56 @@ object VoiceFlow {
         5, 8 -> SysErr.RETRY                 // CLIENT / RECOGNIZER_BUSY：一般是上一次还没结束
         else -> SysErr.BROKEN                // AUDIO、不支持这种语言、语言包不可用……：这次运行里改用离线模型
     }
+    /** 识别服务在 5 秒内连 onReadyForSpeech 都没回：当成坏了，换下一个（显示的错误码用这个）。 */
+    const val NO_RESPONSE = -1
+    const val READY_TIMEOUT_MS = 5000L
+    /** 「没听到」（6 / 7）离开始听不到这么久就报：多半是服务没真正在听（比如连不上服务器），换下一个。 */
+    const val QUIET_GRACE_MS = 3000L
+
+    /** 谷歌的识别服务（谷歌 App / Speech Services）：国内连不上它的服务器，排在厂商的后面。 */
+    fun isGoogleAsr(pkg: String): Boolean = pkg.startsWith("com.google.") || pkg == "com.android.googlequicksearchbox"
+
+    /**
+     * 系统识别服务的尝试顺序（参数都是 ComponentName.flattenToString()，「包名/类名」）：
+     * 这次运行里用成功过的排第一；然后是系统默认的那个——除非它是谷歌的、而手机上还有别家（小米、华为、OPPO、vivo、讯飞……任何非谷歌）的服务；
+     * 其余的：非谷歌在前，谷歌的在后（谷歌里系统默认的在前），同类保持原顺序。
+     */
+    fun sysOrder(services: List<String>, systemDefault: String?, working: String?): List<String> {
+        val all = services.map { it.trim() }.filter { it.contains('/') }.distinct()
+        fun google(s: String) = isGoogleAsr(s.substringBefore('/'))
+        val def = systemDefault?.trim()?.takeIf { it in all }
+        val head = ArrayList<String>()
+        working?.trim()?.takeIf { it in all }?.let { head += it }
+        if (def != null && def !in head && !(google(def) && all.any { !google(it) })) head += def
+        val rest = all.filter { it !in head }.sortedBy { if (!google(it)) 0 else if (it == def) 1 else 2 }
+        return head + rest
+    }
+
+    /**
+     * 系统识别服务报错后要不要（悄悄地）换下一个服务：这个服务还没出过一个字就出错了才换。
+     * 不换：已经出过字（按原来的办法收尾）、没有麦克风权限（换了也一样）、用户已经点了结束、
+     * 「没听到」但其实开始听了一阵（用户真没说话，或者说了话服务没认出来）。
+     * readyMs = 从 onReadyForSpeech 到报错过了多久（null = 一直没 ready）。
+     */
+    fun sysFailover(code: Int, gotText: Boolean, speechBegan: Boolean, readyMs: Long?, stopRequested: Boolean): Boolean = when {
+        gotText || stopRequested -> false
+        code == NO_RESPONSE -> true
+        sysErr(code) == SysErr.PERMISSION -> false
+        sysErr(code) == SysErr.QUIET -> !speechBegan && (readyMs == null || readyMs < QUIET_GRACE_MS)
+        else -> true
+    }
+
+    /** 系统识别服务全都用不了：改用离线识别（模型已装好）/ 先下载离线模型 / 都没有。 */
+    enum class Exhausted { OFFLINE, NEED_MODEL, NONE }
+    fun sysExhausted(offlineOk: Boolean, modelReady: Boolean): Exhausted = when {
+        !offlineOk -> Exhausted.NONE
+        modelReady -> Exhausted.OFFLINE
+        else -> Exhausted.NEED_MODEL
+    }
+
+    /** 系统识别的错误码（排查用）："（错误码 5）"。 */
+    fun codeTag(code: Int): String = tr("（错误码 {0}）", code)
+
     /** 系统识别用的语言：跟 App 的界面语言（中文 = 普通话）。 */
     fun sysLang(appLang: String): String = when (appLang) {
         "zh" -> "zh-CN"; "en" -> "en-US"; "ja" -> "ja-JP"; "ko" -> "ko-KR"; "de" -> "de-DE"; "fr" -> "fr-FR"; "es" -> "es-ES"; else -> "zh-CN"
