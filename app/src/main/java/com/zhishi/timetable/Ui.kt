@@ -29,6 +29,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 
 /** 标题也用系统无衬线粗体（参考图是干净的无衬线「第1周」）。名字保留，免得到处改。 */
 val Serif: FontFamily = FontFamily.Default
@@ -60,19 +62,16 @@ fun ZhishiTheme(content: @Composable () -> Unit) {
         titleLarge = base.titleLarge.copy(fontWeight = FontWeight.Bold),
     )
     MaterialTheme(colorScheme = scheme(), shapes = Shapes3, typography = typo) {
-        // 液态玻璃很透：字后面衬一圈很淡的光晕（浅色白、深色黑），插画花哨的地方也读得清
-        val halo = androidx.compose.ui.graphics.Shadow(
-            color = if (C.dark) Color.Black.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.7f),
-            offset = Offset.Zero, blurRadius = 6f)
-        CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(shadow = halo), content = content)
+        // Native：干净的暖白底，字不再需要光晕（原来是为了压住皮肤插画）
+        CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(shadow = null), content = content)
     }
 }
 
-/** 页面大标题：衬线、略带字距。 */
+/** 页面大标题（Native：34sp 粗体、略收字距）。 */
 @Composable
 fun PageTitle(t: String, sub: String? = null, modifier: Modifier = Modifier) {
     Column(modifier) {
-        Text(t, fontSize = 28.sp, fontFamily = Serif, fontWeight = FontWeight.Bold, color = C.Ink, letterSpacing = 1.sp)
+        Text(t, fontSize = 34.sp, fontWeight = FontWeight.Bold, color = C.Ink, letterSpacing = (-0.5).sp, lineHeight = 40.sp)
         if (sub != null) Text(sub, fontSize = 13.sp, color = C.Soft, lineHeight = 20.sp, modifier = Modifier.padding(top = 4.dp))
     }
 }
@@ -102,22 +101,22 @@ fun Chip(text: String, warm: Boolean = false) {
 
 @Composable
 fun PrimaryButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    // 主色染的玻璃胶囊：主色半透，带亮边和顶部水光
+    // Native：墨色实心胶囊（琥珀色只留给「现在」和选中项）
     Box(
         modifier.fillMaxWidth().height(52.dp)
-            .glassButton(CircleShape, tint = C.Clay, fill = if (enabled) C.Clay.copy(alpha = 0.80f) else C.Track.copy(alpha = 0.6f), shadow = if (enabled) 8.dp else 0.dp,
+            .glassButton(CircleShape, fill = if (enabled) C.Ink else C.Well, shadow = if (enabled) 6.dp else 0.dp,
                 enabled = enabled, lens = LensSpec(band = 16.dp, strength = 0.5f)) { onClick() },
         contentAlignment = Alignment.Center
-    ) { Text(text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp, color = if (enabled) C.OnClay else C.Faint,
+    ) { Text(text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.2.sp, color = if (enabled) C.Cream else C.Faint,
         style = LocalTextStyle.current.copy(shadow = null)) }
 }
 
-/** 次要按钮：浅底主色字。 */
+/** 次要按钮：well 底墨色字。 */
 @Composable
 fun GhostButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Box(modifier.height(48.dp).glassButton(CircleShape, shadow = 4.dp, lens = LensSpec(band = 16.dp, strength = 0.5f)) { onClick() }.padding(horizontal = 18.dp),
+    Box(modifier.height(48.dp).glassButton(CircleShape, fill = C.Well, shadow = 0.dp, lens = LensSpec(band = 16.dp, strength = 0.5f)) { onClick() }.padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center) {
-        Text(text, fontSize = 14.sp, color = C.ClayDeep, fontWeight = FontWeight.SemiBold)
+        Text(text, fontSize = 14.sp, color = C.Ink, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -149,7 +148,7 @@ fun Segments(options: List<String>, sel: Int, onSel: (Int) -> Unit) {
     val sources = remember(n) { List(n) { androidx.compose.foundation.interaction.MutableInteractionSource() } }
     val anyPressed = sources.map { it.collectIsPressedAsState() }.any { it.value }
     val press by animateFloatAsState(if (anyPressed) 1f else 0f, spring(dampingRatio = 0.45f, stiffness = 420f), label = "segPress")
-    BoxWithConstraints(Modifier.fillMaxWidth().liquidGlass(CircleShape, shadow = 0.dp).padding(4.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().liquidGlass(CircleShape, fill = C.Well, shadow = 0.dp).padding(4.dp)) {
         val w = maxWidth / n
         Box(Modifier.matchParentSize().wrapContentWidth(Alignment.Start)) {
             Box(Modifier.width(w).fillMaxHeight()
@@ -158,12 +157,12 @@ fun Segments(options: List<String>, sel: Int, onSel: (Int) -> Unit) {
                     val st = (kotlin.math.abs(pos.velocity) * 0.09f).coerceAtMost(0.35f)
                     scaleX = 1f + st + 0.06f * press; scaleY = 1f - st * 0.25f + 0.06f * press
                 }
-                .liquidGlass(CircleShape, fill = C.Card.copy(alpha = if (C.dark) 0.40f else 0.62f), shadow = 2.dp, press = press, lens = LensSpec(chroma = 0.08f, glow = 0.12f)))
+                .liquidGlass(CircleShape, fill = C.Card.copy(alpha = if (C.dark) 0.55f else 0.95f), shadow = 2.dp, press = press, lens = LensSpec(chroma = 0.08f, glow = 0.12f)))
         }
         Row(Modifier.fillMaxWidth()) {
             options.forEachIndexed { i, t ->
                 val on = i == sel
-                val fg by animateColorAsState(if (on) C.ClayDeep else C.Soft, label = "segT")
+                val fg by animateColorAsState(if (on) C.Ink else C.Soft, label = "segT")
                 Box(
                     Modifier.weight(1f).clip(CircleShape).clickable(interactionSource = sources[i], indication = null) { onSel(i) }.padding(vertical = 9.dp),
                     contentAlignment = Alignment.Center
@@ -175,7 +174,7 @@ fun Segments(options: List<String>, sel: Int, onSel: (Int) -> Unit) {
 
 @Composable
 fun SectionTitle(t: String, sub: String? = null) {
-    Text(t, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = C.ClayDeep, letterSpacing = 1.sp, modifier = Modifier.padding(top = 24.dp, start = 4.dp))
+    Text(t, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = C.Soft, letterSpacing = 0.5.sp, modifier = Modifier.padding(top = 24.dp, start = 4.dp))
     if (sub != null) Text(sub, fontSize = 12.sp, color = C.Faint, lineHeight = 18.sp, modifier = Modifier.padding(top = 3.dp, bottom = 8.dp, start = 4.dp))
     else Spacer(Modifier.height(8.dp))
 }
@@ -184,14 +183,14 @@ fun SectionTitle(t: String, sub: String? = null) {
 fun StepSlider(label: String, value: Int, range: IntRange, step: Int, unit: String, fmt: (Int) -> String = { "$it" }, onChange: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.Bottom) {
         Text(label, fontSize = 13.sp, color = C.Soft, modifier = Modifier.weight(1f))
-        Text(fmt(value), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = C.ClayDeep, fontFamily = Serif)
+        Text(fmt(value), fontSize = 20.sp, fontWeight = FontWeight.Medium, color = C.Ink, letterSpacing = (-0.3).sp)
         if (unit.isNotEmpty()) Text(" $unit", fontSize = 13.sp, color = C.Soft, modifier = Modifier.padding(bottom = 2.dp))
     }
     Slider(
         value = value.toFloat(),
         onValueChange = { onChange(((Math.round(it / step) * step).coerceIn(range.first, range.last))) },
         valueRange = range.first.toFloat()..range.last.toFloat(),
-        colors = SliderDefaults.colors(thumbColor = C.Clay, activeTrackColor = C.Clay, inactiveTrackColor = C.Track)
+        colors = SliderDefaults.colors(thumbColor = C.Ink, activeTrackColor = C.Ink, inactiveTrackColor = C.Track)
     )
 }
 
@@ -212,7 +211,7 @@ fun Toggle(label: String, sub: String, on: Boolean, onChange: (Boolean) -> Unit)
             Text(label, fontSize = 14.sp, color = C.Ink, fontWeight = FontWeight.Medium)
             Text(sub, fontSize = 12.sp, color = C.Faint, lineHeight = 17.sp)
         }
-        Switch(on, onChange, colors = SwitchDefaults.colors(checkedTrackColor = C.Clay, checkedThumbColor = C.OnClay,
+        Switch(on, onChange, colors = SwitchDefaults.colors(checkedTrackColor = C.Ink, checkedThumbColor = C.Cream, checkedBorderColor = C.Ink,
             uncheckedTrackColor = C.Track, uncheckedBorderColor = C.Track, uncheckedThumbColor = C.Faint))
     }
 }
@@ -235,22 +234,48 @@ fun AppIcon(size: Dp) {
 private fun Modifier.graphicsLayerScale(k: Float) = this.then(androidx.compose.ui.Modifier.graphicsLayer { scaleX = k; scaleY = k })
 
 /**
- * 整屏插画背景：当前皮肤 + 深浅色那张图，铺满（插画在右上、右边和底部，中间留白）。
- * 上面再盖一层很淡的底色，保证文字对比度。
+ * 背景（Native）：暖白画布 + 顶部一层淡淡的雾色（#DCE5EB）往下淡出 + 右上角一团很淡的暖光（#F2C97A）。
+ * 深色：#0B0B0D，雾和光都压得很低。
  */
 @Composable
 fun Backdrop(modifier: Modifier = Modifier) {
-    val s = Skins.skinState.value
     val dark = C.dark
-    val res = s.art(dark)
+    val mist = Color(Look.MIST)
     Box(modifier.fillMaxSize().background(C.Cream)) {
-        if (res != 0) androidx.compose.animation.Crossfade(res, label = "art") { r ->
-            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(r), null,
-                contentScale = androidx.compose.ui.layout.ContentScale.Crop, alignment = Alignment.TopEnd, modifier = Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+            0f to mist.copy(alpha = if (dark) 0.07f else 0.85f), 0.38f to mist.copy(alpha = if (dark) 0.02f else 0.18f), 0.62f to Color.Transparent)))
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+            val r = size.width * 0.9f
+            drawCircle(Brush.radialGradient(listOf(C.Glow.copy(alpha = if (dark) 0.10f else 0.30f), Color.Transparent),
+                center = Offset(size.width * 0.95f, size.height * 0.04f), radius = r), r, Offset(size.width * 0.95f, size.height * 0.04f))
         }
-        // 左侧（时间列、课块所在）再轻轻提亮 / 压暗一点
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
-            listOf(C.Cream.copy(alpha = if (dark) 0.35f else 0.40f), C.Cream.copy(alpha = if (dark) 0.10f else 0.08f), Color.Transparent))))
+    }
+}
+
+/** 圆形玻璃小按钮（页面右上角的 ＋、搜索、‹ › 这类）。 */
+@Composable
+fun CircleBtn(desc: String?, size: Dp = 42.dp, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Box(Modifier.size(size).semantics { if (desc != null) contentDescription = desc }.glassButton(CircleShape, shadow = 5.dp) { onClick() },
+        contentAlignment = Alignment.Center) { content() }
+}
+
+/** 一个加号（细线，墨色）。 */
+@Composable
+fun PlusGlyph(col: Color = C.Ink, size: Dp = 18.dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width; val sw = w * 0.09f
+        drawLine(col, Offset(w * 0.5f, w * 0.12f), Offset(w * 0.5f, w * 0.88f), sw, StrokeCap.Round)
+        drawLine(col, Offset(w * 0.12f, w * 0.5f), Offset(w * 0.88f, w * 0.5f), sw, StrokeCap.Round)
+    }
+}
+
+/** 大数字（Native 的 hero number）：weight 500、收紧字距。 */
+@Composable
+fun HeroNumber(n: String, unit: String?, size: androidx.compose.ui.unit.TextUnit = 64.sp, color: Color = C.Ink) {
+    Row(verticalAlignment = Alignment.Bottom) {
+        Text(n, fontSize = size, fontWeight = FontWeight.Medium, color = color, letterSpacing = (-2).sp, lineHeight = size, maxLines = 1)
+        if (unit != null) Text(unit, fontSize = (size.value * 0.36f).sp, fontWeight = FontWeight.Medium, color = color, maxLines = 1,
+            modifier = Modifier.padding(start = 4.dp, bottom = (size.value * 0.12f).dp))
     }
 }
 

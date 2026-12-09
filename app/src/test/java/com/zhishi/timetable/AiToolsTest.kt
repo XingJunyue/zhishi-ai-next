@@ -123,22 +123,19 @@ class AiToolsTest {
         err(plan(AiTools.DELETE_TODO, """{"id":"t9"}"""))
     }
 
-    @Test fun skinAndRotation() {
-        val s = ok(plan(AiTools.SET_SKIN, """{"skin":"夜航","mode":"dark"}"""))
-        assertEquals("yehang", s.skin); assertEquals(2, s.mode)
-        err(plan(AiTools.SET_SKIN, """{"skin":"不存在"}"""))
-        err(plan(AiTools.SET_SKIN, """{"skin":"chunyu"}"""))
-        val r = ok(plan(AiTools.SET_SKIN_ROTATION, """{"mode":"favorites","every":"weekly","add_favorites":["qingci","樱"]}"""))
-        assertEquals(listOf("qingci", "ying"), r.favs); assertEquals(2, r.rotMode); assertEquals(2, r.rotEvery)
-        assertEquals(listOf("ying"), ok(plan(AiTools.SET_SKIN_ROTATION, """{"remove_favorites":["qingci"]}""", r)).favs)
-        assertEquals(1, ok(plan(AiTools.SET_SKIN_ROTATION, """{"mode":"random"}""")).rotMode)
+    @Test fun darkMode() {
+        val s = ok(plan(AiTools.SET_DARK_MODE, """{"mode":"dark"}"""))
+        assertEquals(2, s.mode); assertEquals(base.skin, s.skin)
+        err(plan(AiTools.SET_DARK_MODE, """{"mode":"purple"}"""))
+        err(plan(AiTools.SET_DARK_MODE, """{"mode":"system"}"""))   // 已经是跟随系统：没东西可改
+        assertFalse(AiTools.TOOLS.any { it.name.contains("skin") })
     }
 
     @Test fun widgetAndSettings() {
         val s = ok(plan(AiTools.SET_WIDGET, """{"widget":"both","style":"classic","shade":"dark"}"""))
         assertEquals("classic", s.widgetCourse.style); assertEquals("classic", s.widgetTodo.style); assertEquals(2, s.widgetTodo.dmode)
-        val t = ok(plan(AiTools.SET_WIDGET, """{"widget":"timetable","transparency":80,"glass_color":"skin"}"""))
-        assertEquals(80, t.widgetCourse.clear); assertEquals("skin", t.widgetCourse.tint); assertEquals(base.widgetTodo, t.widgetTodo)
+        val t = ok(plan(AiTools.SET_WIDGET, """{"widget":"timetable","transparency":80}"""))
+        assertEquals(80, t.widgetCourse.clear); assertEquals(base.widgetCourse.tint, t.widgetCourse.tint); assertEquals(base.widgetTodo, t.widgetTodo)
         err(plan(AiTools.SET_WIDGET, """{"widget":"phone","style":"classic"}"""))
         val a = ok(plan(AiTools.SET_APP, """{"show_weekend":false,"show_other_week_courses":"false","show_level_tags_in_widget":0}"""))
         assertFalse(a.showWeekend); assertFalse(a.showOff); assertFalse(a.widgetLevel); assertTrue(a.showLevel)
@@ -158,15 +155,15 @@ class AiToolsTest {
 
     @Test fun batchSeesEarlierCallsAndUndoSkipsLaterEdits() {
         val p = AiTools.plan(base, listOf(call(AiTools.ADD_COURSE, """{"name":"新课","weekdays":[6],"start_period":1,"end_period":2}"""),
-            AiToolCall("x2", AiTools.SET_SKIN, """{"skin":"ying"}"""), AiToolCall("x3", AiTools.DELETE_TODO, """{"id":"t1"}""")), env)
+            AiToolCall("x2", AiTools.SET_DARK_MODE, """{"mode":"dark"}"""), AiToolCall("x3", AiTools.DELETE_TODO, """{"id":"t1"}""")), env)
         assertEquals(3, p.changes.size)
         val b = AiBatch(p.before, p.after)
         assertEquals(setOf(StatePart.COURSES, StatePart.SKIN, StatePart.TODOS), b.parts)
-        // 应用后用户又手动换了皮肤：撤销不动皮肤，其余撤回
-        val later = p.after.copy(skin = "qingci")
+        // 应用后用户又手动改了深浅：撤销不动深浅，其余撤回
+        val later = p.after.copy(mode = 1)
         val (u, conflicts) = b.undo(later)
         assertEquals(setOf(StatePart.SKIN), conflicts)
-        assertEquals("qingci", u.skin); assertEquals(base.courses, u.courses); assertEquals(base.todos, u.todos)
+        assertEquals(1, u.mode); assertEquals(base.courses, u.courses); assertEquals(base.todos, u.todos)
     }
 
     @Test fun toolSchemasAreValid() {

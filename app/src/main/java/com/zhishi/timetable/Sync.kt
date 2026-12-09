@@ -112,7 +112,7 @@ object SyncData {
             WIDGET_COURSE, WIDGET_TODO -> {
                 val x = a?.let { if (id == WIDGET_COURSE) it.widgetCourse else it.widgetTodo }; val y = if (id == WIDGET_COURSE) b.widgetCourse else b.widgetTodo
                 fun st(w: WidgetLook) = if (w.style == WidgetStyleIds.CLASSIC) tr("经典") else tr("液态玻璃")
-                fun ti(w: WidgetLook) = if (w.tint == WidgetStyleIds.SKIN) tr("跟随皮肤") else tr("跟随壁纸")
+                fun ti(w: WidgetLook) = if (w.tint == WidgetStyleIds.SKIN) tr("跟随 App") else tr("跟随壁纸")
                 cmp(tr("小部件样式"), x?.let { st(it) }, st(y)); cmp(tr("玻璃颜色"), x?.let { ti(it) }, ti(y))
                 cmp(tr("透明度"), x?.let { "${it.clear}%" }, "${y.clear}%"); cmp(tr("深浅"), x?.let { shades[it.dmode] }, shades[y.dmode])
             }

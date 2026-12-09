@@ -110,13 +110,12 @@ object AiVision {
 /** 应用状态的读写：AI 的改动在用户确认后从这里写进各自的存储（和手动改走同一套函数，小部件 / 提醒一起更新）。 */
 object AiStateIO {
     fun read(c: Context): AppState {
-        val look = c.getSharedPreferences("look", Context.MODE_PRIVATE)
         fun w(k: String) = WidgetLook(WidgetStyle.get(c, k), WidgetStyle.tint(c, k), WidgetStyle.clear(c, k), WidgetStyle.mode(c, k))
         return AppState(
             courses = Term.desired(c), todos = TodoStore.all(c),
             termStart = Term.termStart(c), totalWeeks = Term.totalWeeks(c), secStarts = Term.secStarts(c), secEnds = Term.secEnds(c),
-            skin = Skins.byId(try { look.getString("skin", null) } catch (x: ClassCastException) { null }).id, mode = Skins.modeState.value,
-            rotMode = SkinRotation.mode(c), rotEvery = SkinRotation.every(c), favs = SkinRotation.favs(c),
+            skin = Look.storedSkin(c), mode = Look.storedMode(c),
+            rotMode = LegacyLook.rotMode(c), rotEvery = LegacyLook.rotEvery(c), favs = LegacyLook.favs(c),
             widgetCourse = w(WidgetStyle.COURSE), widgetTodo = w(WidgetStyle.TODO),
             showWeekend = Term.showWeekend(c), showOff = Term.showOff(c), showLevel = Term.showLevel(c), widgetLevel = Term.widgetLevel(c),
         )
@@ -136,12 +135,9 @@ object AiStateIO {
             }
             StatePart.TERM -> { Term.setTermStart(c, to.termStart); Term.setTotalWeeks(c, to.totalWeeks) }
             StatePart.SECS -> { Term.setSecStarts(c, to.secStarts); Term.setSecEnds(c, to.secEnds) }
-            StatePart.SKIN -> { if (from.skin != to.skin) Skins.setSkin(c, Skins.byId(to.skin)); if (from.mode != to.mode) Skins.setMode(c, to.mode) }
-            StatePart.ROTATION -> {
-                if (from.favs != to.favs) { c.getSharedPreferences("look", Context.MODE_PRIVATE).edit().putString("fav", to.favs.joinToString(",")).apply(); SkinRotation.ver.value++; CloudSync.localChanged(c) }
-                if (from.rotMode != to.rotMode) SkinRotation.setMode(c, to.rotMode)
-                if (from.rotEvery != to.rotEvery) SkinRotation.setEvery(c, to.rotEvery)
-            }
+            // 皮肤已经去掉：skin 只原样存着（云同步透传），深浅照常生效
+            StatePart.SKIN -> { if (from.skin != to.skin) LegacyLook.setSkin(c, to.skin); if (from.mode != to.mode) Look.setMode(c, to.mode) }
+            StatePart.ROTATION -> LegacyLook.setRotation(c, to.rotMode, to.rotEvery, to.favs)
             StatePart.WIDGET_COURSE -> look(c, WidgetStyle.COURSE, from.widgetCourse, to.widgetCourse)
             StatePart.WIDGET_TODO -> look(c, WidgetStyle.TODO, from.widgetTodo, to.widgetTodo)
             StatePart.DISPLAY -> {
@@ -187,5 +183,5 @@ object AiUndo {
     }
 }
 
-/** 给 AI 的环境：皮肤列表（id + 中文名）等。 */
-fun aiEnv(): AiEnv = AiEnv(skins = Skins.ALL.map { it.id to it.name })
+/** 给 AI 的环境（知时 AI Next 没有皮肤：皮肤列表是空的）。 */
+fun aiEnv(): AiEnv = AiEnv()

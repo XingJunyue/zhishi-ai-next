@@ -81,7 +81,7 @@ class UndoTest {
     }
 
     @Test fun deletedCourseGoesBackToItsPlaceAndSettingsParts() {
-        val p = AiTools.plan(st0, listOf(call(AiTools.DELETE_COURSE, """{"id":"c1"}"""), call(AiTools.SET_TERM, """{"total_weeks":16}"""), call(AiTools.SET_SKIN, """{"skin":"chunyu","mode":"dark"}""")), env)
+        val p = AiTools.plan(st0, listOf(call(AiTools.DELETE_COURSE, """{"id":"c1"}"""), call(AiTools.SET_TERM, """{"total_weeks":16}"""), call(AiTools.SET_DARK_MODE, """{"mode":"dark"}""")), env)
         assertEquals(3, p.edits.size)
         assertEquals(setOf("part:TERM"), p.edits[1].keys)
         val r = Entities.undo(p.edits, emptySet(), setOf(0, 1, 2), p.after, st0, Entities.finalValues(p.edits))

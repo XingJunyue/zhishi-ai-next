@@ -88,7 +88,7 @@ object CloudSync {
     /** 外观和显示设置（从存储读，不用界面上的状态：后台同步时界面可能还没起来）。 */
     fun look(c: Context): SyncLook {
         fun w(k: String) = WidgetLook(WidgetStyle.get(c, k), WidgetStyle.tint(c, k), WidgetStyle.clear(c, k), WidgetStyle.mode(c, k))
-        return SyncLook(Skins.storedId(c), Skins.storedMode(c), SkinRotation.mode(c), SkinRotation.every(c), SkinRotation.favs(c),
+        return SyncLook(Look.storedSkin(c), Look.storedMode(c), LegacyLook.rotMode(c), LegacyLook.rotEvery(c), LegacyLook.favs(c),
             w(WidgetStyle.COURSE), w(WidgetStyle.TODO), Term.showWeekend(c), Term.showOff(c), Term.showLevel(c), Term.widgetLevel(c))
     }
 
@@ -96,8 +96,8 @@ object CloudSync {
     private fun applyLook(c: Context, old: SyncLook, new: SyncLook) {
         val cur = AiStateIO.read(c).copy(skin = old.skin, mode = old.mode, rotMode = old.rotMode, rotEvery = old.rotEvery, favs = old.favs,
             widgetCourse = old.widgetCourse, widgetTodo = old.widgetTodo, showWeekend = old.showWeekend, showOff = old.showOff, showLevel = old.showLevel, widgetLevel = old.widgetLevel)
-        val to = cur.copy(skin = Skins.byId(new.skin).id, mode = new.mode, rotMode = new.rotMode, rotEvery = new.rotEvery,
-            favs = new.favs.filter { id -> Skins.ALL.any { it.id == id } }, widgetCourse = new.widgetCourse, widgetTodo = new.widgetTodo,
+        val to = cur.copy(skin = new.skin, mode = new.mode, rotMode = new.rotMode, rotEvery = new.rotEvery,
+            favs = new.favs, widgetCourse = new.widgetCourse, widgetTodo = new.widgetTodo,
             showWeekend = new.showWeekend, showOff = new.showOff, showLevel = new.showLevel, widgetLevel = new.widgetLevel)
         AiStateIO.write(c, cur, to)
     }
@@ -303,7 +303,7 @@ object CloudSync {
             return when (e.kind) { SyncData.COURSE -> SyncData.slot(e.itemId, d); SyncData.TODO -> SyncData.todoOf(e.itemId, d); else -> null }
         }
         fun data(x: JSONObject?) = if (x == null || x.optBoolean("deleted")) null else x.optJSONObject("data")
-        val ch = if (e.kind == SyncData.SETTINGS) SyncData.settingsChange(e.itemId, data(e.before), data(e.after)) { id -> tr(Skins.byId(id).name) }
+        val ch = if (e.kind == SyncData.SETTINGS) SyncData.settingsChange(e.itemId, data(e.before), data(e.after)) { id -> id }
             else AiTools.describe(s, obj(e.before), obj(e.after), TimeZone.getDefault())
         return UndoEntry(ch, setOf(SyncData.key(e.kind, e.itemId)), e.undone, e.seq, e.at, e.who)
     }

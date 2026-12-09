@@ -122,7 +122,7 @@ object AiTools {
     const val ADD_COURSE = "add_course"; const val UPDATE_COURSE = "update_course"; const val MOVE_COURSE = "move_course"; const val DELETE_COURSE = "delete_course"
     const val SET_TERM = "set_term"; const val SET_PERIOD_TIMES = "set_period_times"
     const val ADD_TODO = "add_todo"; const val UPDATE_TODO = "update_todo"; const val COMPLETE_TODO = "complete_todo"; const val DELETE_TODO = "delete_todo"; const val PIN_TODO = "pin_todo"
-    const val SET_SKIN = "set_skin"; const val SET_SKIN_ROTATION = "set_skin_rotation"
+    const val SET_DARK_MODE = "set_dark_mode"
     const val SET_WIDGET = "set_widget_appearance"; const val SET_APP = "set_app_settings"
     const val OPEN_PAGE = "open_page"
 
@@ -187,15 +187,10 @@ object AiTools {
         AiTool(COMPLETE_TODO, "Mark a to-do done (or not done).", obj("id" to s("To-do id"), "done" to b("true = done (default), false = reopen"), required = listOf("id"))),
         AiTool(DELETE_TODO, "Delete a to-do.", obj("id" to s("To-do id"), required = listOf("id"))),
         AiTool(PIN_TODO, "Pin or unpin a to-do.", obj("id" to s("To-do id"), "pinned" to b("true = pin (default), false = unpin"), required = listOf("id"))),
-        AiTool(SET_SKIN, "Switch the app skin and/or light/dark mode. Skins are listed in the context.",
-            obj("skin" to s("Skin id or name"), "mode" to s("Light/dark mode", listOf("system", "light", "dark")))),
-        AiTool(SET_SKIN_ROTATION, "Skin favourites and automatic rotation.",
-            obj("mode" to s("Rotation mode", listOf("off", "random", "favorites")), "every" to s("How often", listOf("launch", "daily", "weekly")),
-                "add_favorites" to strs("Skin ids/names to add to favourites"), "remove_favorites" to strs("Skin ids/names to remove"),
-                "favorites" to strs("Replace the whole favourites list"))),
+        AiTool(SET_DARK_MODE, "Switch the app between light and dark mode (or follow the system).",
+            obj("mode" to s("Light/dark mode", listOf("system", "light", "dark")), required = listOf("mode"))),
         AiTool(SET_WIDGET, "Change home-screen widget appearance (timetable widget, to-do widget, or both).",
             obj("widget" to s("Which widget", listOf("timetable", "todo", "both")), "style" to s("Style", listOf("glass", "classic")),
-                "glass_color" to s("Glass colour source (glass style only)", listOf("wallpaper", "skin")),
                 "transparency" to i("Glass transparency 0-100 (%)"), "shade" to s("Light/dark", listOf("follow_app", "light", "dark")), required = listOf("widget"))),
         AiTool(SET_APP, "Change timetable display settings.",
             obj("show_weekend" to b("Show Saturday/Sunday columns"), "show_other_week_courses" to b("Show courses not held this week (greyed)"),
@@ -219,7 +214,7 @@ object AiTools {
         .put("skins", JSONArray().also { a -> skins.forEach { (id, n) -> a.put(JSONObject().put("id", id).put("name", n)) } })
 
     val MUTATING = setOf(ADD_COURSE, UPDATE_COURSE, MOVE_COURSE, DELETE_COURSE, SET_TERM, SET_PERIOD_TIMES, ADD_TODO, UPDATE_TODO, COMPLETE_TODO, DELETE_TODO, PIN_TODO,
-        SET_SKIN, SET_SKIN_ROTATION, SET_WIDGET, SET_APP)
+        SET_DARK_MODE, SET_WIDGET, SET_APP)
 
     // ---------- 小工具（纯函数） ----------
     fun clock(m: Int): String { val x = ((m % 1440) + 1440) % 1440; return "${x / 60}:${"%02d".format(x % 60)}" }
@@ -341,11 +336,6 @@ object AiTools {
         val id = a.need("id")
         return s.todos.firstOrNull { it.id == id } ?: s.todos.filter { it.title == id }.let { if (it.size == 1) it[0] else null }
             ?: throw ToolError("no to-do with id '$id' (use an id from the context)")
-    }
-    private fun skinId(env: AiEnv, v: String): String {
-        val t = v.trim()
-        return env.skins.firstOrNull { it.first.equals(t, true) || it.second == t || tr(it.second) == t }?.first
-            ?: throw ToolError("unknown skin '$v'; valid: ${env.skins.joinToString { it.first }}")
     }
 
     /** 时间：优先具体时刻，其次节次；都没有返回 null。 */
@@ -499,33 +489,12 @@ object AiTools {
             val t0 = todo(s, a)
             Step(s.copy(todos = s.todos.filter { it.id != t0.id }), AiChange(tr("删除待办：{0}", t0.title), listOf(DiffLine(tr("截止"), dueTxt(t0, env.tz), null))), "deleted to-do ${t0.id}")
         }
-        SET_SKIN -> {
-            var n = s
-            a.str("skin")?.let { n = n.copy(skin = skinId(env, it)) }
-            a.str("mode")?.let { m -> n = n.copy(mode = when (m.lowercase()) { "system", "auto", "跟随系统" -> 0; "light", "浅色" -> 1; "dark", "深色" -> 2; else -> throw ToolError("mode must be system/light/dark") }) }
-            val lines = ArrayList<DiffLine>()
-            fun nm(id: String) = tr(env.skins.firstOrNull { it.first == id }?.second ?: id)
-            if (n.skin != s.skin) lines += DiffLine(tr("皮肤"), nm(s.skin), nm(n.skin))
+        SET_DARK_MODE -> {
+            val m = a.need("mode").lowercase()
+            val n = s.copy(mode = when (m) { "system", "auto", "跟随系统" -> 0; "light", "浅色" -> 1; "dark", "深色" -> 2; else -> throw ToolError("mode must be system/light/dark") })
+            if (n.mode == s.mode) throw ToolError("nothing to change")
             val modes = listOf(tr("跟随系统"), tr("浅色"), tr("深色"))
-            if (n.mode != s.mode) lines += DiffLine(tr("深浅"), modes[s.mode], modes[n.mode])
-            if (lines.isEmpty()) throw ToolError("nothing to change")
-            Step(n, AiChange(tr("皮肤"), lines), "skin updated")
-        }
-        SET_SKIN_ROTATION -> {
-            var n = s
-            a.str("mode")?.let { m -> n = n.copy(rotMode = when (m.lowercase()) { "off" -> 0; "random", "all" -> 1; "favorites", "favourites", "fav" -> 2; else -> throw ToolError("mode must be off/random/favorites") }) }
-            a.str("every")?.let { m -> n = n.copy(rotEvery = when (m.lowercase()) { "launch", "open" -> 0; "daily", "day" -> 1; "weekly", "week" -> 2; else -> throw ToolError("every must be launch/daily/weekly") }) }
-            a.list("favorites")?.let { l -> n = n.copy(favs = l.map { skinId(env, it) }.distinct()) }
-            a.list("add_favorites")?.let { l -> n = n.copy(favs = (n.favs + l.map { skinId(env, it) }).distinct()) }
-            a.list("remove_favorites")?.let { l -> val r = l.map { skinId(env, it) }.toSet(); n = n.copy(favs = n.favs.filter { it !in r }) }
-            val modes = listOf(tr("关闭"), tr("全部随机"), tr("收藏轮换")); val every = listOf(tr("每次打开"), tr("每天"), tr("每周"))
-            fun favTxt(l: List<String>) = l.joinToString("、") { id -> tr(env.skins.firstOrNull { it.first == id }?.second ?: id) }.ifEmpty { "—" }
-            val lines = ArrayList<DiffLine>()
-            if (n.rotMode != s.rotMode) lines += DiffLine(tr("皮肤轮换"), modes[s.rotMode], modes[n.rotMode])
-            if (n.rotEvery != s.rotEvery) lines += DiffLine(tr("多久换一次"), every[s.rotEvery], every[n.rotEvery])
-            if (n.favs != s.favs) lines += DiffLine(tr("收藏的皮肤"), favTxt(s.favs), favTxt(n.favs))
-            if (lines.isEmpty()) throw ToolError("nothing to change")
-            Step(n, AiChange(tr("皮肤轮换"), lines), "rotation updated" + if (n.rotMode == 2 && n.favs.size < 2) " (note: favourites rotation needs at least 2 favourite skins)" else "")
+            Step(n, AiChange(tr("深浅"), listOf(DiffLine(tr("深浅"), modes[s.mode.coerceIn(0, 2)], modes[n.mode]))), "mode updated")
         }
         SET_WIDGET -> {
             val which = a.need("widget").lowercase()
@@ -533,7 +502,6 @@ object AiTools {
             fun edit(w: WidgetLook): WidgetLook {
                 var x = w
                 a.str("style")?.let { v -> x = x.copy(style = when (v.lowercase()) { "glass", "液态玻璃" -> WidgetStyleIds.GLASS; "classic", "经典" -> WidgetStyleIds.CLASSIC; else -> throw ToolError("style must be glass/classic") }) }
-                a.str("glass_color")?.let { v -> x = x.copy(tint = when (v.lowercase()) { "wallpaper", "wall" -> WidgetStyleIds.WALL; "skin" -> WidgetStyleIds.SKIN; else -> throw ToolError("glass_color must be wallpaper/skin") }) }
                 a.int("transparency")?.let { v -> x = x.copy(clear = v.coerceIn(0, 100)) }
                 a.str("shade")?.let { v -> x = x.copy(dmode = when (v.lowercase()) { "follow_app", "follow", "app" -> 0; "light" -> 1; "dark" -> 2; else -> throw ToolError("shade must be follow_app/light/dark") }) }
                 return x
@@ -541,7 +509,7 @@ object AiTools {
             fun lines(a0: WidgetLook, b0: WidgetLook): List<DiffLine> {
                 val o = ArrayList<DiffLine>()
                 fun st(v: String) = if (v == WidgetStyleIds.CLASSIC) tr("经典") else tr("液态玻璃")
-                fun ti(v: String) = if (v == WidgetStyleIds.SKIN) tr("跟随皮肤") else tr("跟随壁纸")
+                fun ti(v: String) = if (v == WidgetStyleIds.SKIN) tr("跟随 App") else tr("跟随壁纸")
                 val sh = listOf(tr("跟随 App"), tr("浅色"), tr("深色"))
                 if (a0.style != b0.style) o += DiffLine(tr("小部件样式"), st(a0.style), st(b0.style))
                 if (a0.tint != b0.tint) o += DiffLine(tr("玻璃颜色"), ti(a0.tint), ti(b0.tint))

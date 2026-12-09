@@ -57,9 +57,7 @@ fun HideBottomBar() {
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(b: Bundle?) {
-        Skins.init(this)
-        // 皮肤轮换「每次打开」：冷启动时换一套（转屏等重建不算）
-        if (b == null) try { SkinRotation.onLaunch(this) } catch (x: Throwable) {}
+        Look.init(this)
         super.onCreate(b)
         if (BuildConfig.HOOKS) TestHooks.run(this, intent)
         Tour.init(this)
@@ -86,9 +84,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        Skins.sysDarkState.value = Skins.sysDark(this)
-        // 皮肤轮换（每次打开 / 每天 / 每周）
-        try { SkinRotation.onTick(this) } catch (x: Throwable) {}
+        Look.sysDarkState.value = Look.sysDark(this)
         CourseWidgets.refresh(this)
         // 云同步（开着的话）：回到前台马上同步一次，之后前台每分钟一次
         CloudSync.foreground(this, true)
@@ -102,7 +98,7 @@ class MainActivity : ComponentActivity() {
 
 /** 底部四个标签页；widget / about 是从「我的」点进去的二级页。settings 是「我的」的旧名字（测试脚本、教程还在用）。 */
 private val TABS = listOf("table", "todo", "calendar", "me")
-private val SCREENS = TABS + listOf("widget", "about", "settings", "ai_settings", "ai_history", "ai_convo", "me_skin", "me_todo", "me_backup", "me_lang", "me_help", "me_mcp")
+private val SCREENS = TABS + listOf("widget", "about", "settings", "ai_settings", "ai_history", "ai_convo", "me_todo", "me_backup", "me_lang", "me_help", "me_mcp")
 /** 二级页面返回到哪一页。 */
 private fun parentOf(s: String) = when (s) { "ai_convo" -> "ai_history"; else -> "me" }
 private fun norm(s: String?) = when (s) { "settings" -> "me"; in SCREENS -> s; else -> null }
@@ -150,7 +146,6 @@ fun App() {
                     "ai_settings" -> Paged({ screen = "me" }, tr("AI 设置")) { AiSettingsScreen() }
                     "ai_history" -> Paged({ screen = "me" }, tr("AI 对话记录")) { AiHistoryScreen(onOpen = { Nav.sub = 0; screen = "ai_convo" }) }
                     "ai_convo" -> AiConvoScreen(onBack = { screen = "ai_history" })
-                    "me_skin" -> Paged({ screen = "me" }, tr("皮肤")) { MeSkinScreen() }
                     "me_todo" -> Paged({ screen = "me" }, tr("提醒与通知")) { MeTodoScreen() }
                     "me_backup" -> Paged({ screen = "me" }, tr("备份与分享")) { MeBackupScreen() }
                     "me_lang" -> Paged({ screen = "me" }, tr("语言")) { MeLangScreen() }
@@ -176,81 +171,92 @@ fun App() {
 }
 
 /**
- * 底部液态玻璃导航条：课表 / 待办 / ✦ AI（正中间，打开 AI 面板）/ 日历 / 我的。
- * API 33+：整条是一块透镜，把后面的页面原样（不模糊）透出来，边缘折射、带色散和跟光走的亮边；
- * 选中的那个下面是一颗玻璃水滴，切换时弹簧滑过去，跑起来横向拉长、到位轻轻晃一下，按住时鼓起来变亮。
- * 更低的版本：老的半透明底 + 亮边 + 顶部水光。
+ * 底部导航（Native）：浮起来的液态玻璃胶囊：课表 / 待办 / ✦ / 日历 / 我的。
+ * 选中的那项下面垫一颗灰色的胶囊（well），图标和字用琥珀色；胶囊切换时弹簧滑过去、按住时鼓起来。
+ * 正中间的 ✦ 是唯一的主按钮：一颗暖光色（#F2C97A）的圆，墨色的星，点了打开 AI 助手（不是页面）。
+ * API 33+：整条是一块透镜，把后面的页面原样（不模糊）透出来，边缘折射、跟光走的亮边；更低的版本是半透明白底 + 亮边。
  */
 @Composable
 private fun BottomBar(cur: String, m: Modifier, go: (String) -> Unit) {
-    val items = listOf(
-        Triple("table", tr("课表"), Icons.Filled.Home to Icons.Outlined.Home),
-        Triple("todo", tr("待办"), Icons.Filled.CheckCircle to Icons.Outlined.CheckCircle),
-        // AI 入口在正中间：不是页面，点了打开 AI 面板
-        Triple("ai", tr("AI 助手"), Icons.Filled.Star to Icons.Outlined.Star),
-        Triple("calendar", tr("日历"), Icons.Filled.DateRange to Icons.Outlined.DateRange),
-        Triple("me", tr("我的"), Icons.Filled.AccountCircle to Icons.Outlined.AccountCircle),
-    )
+    val items = listOf("table" to tr("课表"), "todo" to tr("待办"), "ai" to tr("AI 助手"), "calendar" to tr("日历"), "me" to tr("我的"))
     val page = LocalGlassPage.current
     val lensOn = GlassLens.supported && !GlassLens.broken && page?.layer != null
     val dark = C.dark
     val idx = items.indexOfFirst { it.first == cur }.let { if (it < 0) 0 else it }
     val pos = remember { androidx.compose.animation.core.Animatable(idx.toFloat()) }
-    LaunchedEffect(idx) { pos.animateTo(idx.toFloat(), androidx.compose.animation.core.spring(dampingRatio = 0.58f, stiffness = 260f)) }
+    LaunchedEffect(idx) { pos.animateTo(idx.toFloat(), androidx.compose.animation.core.spring(dampingRatio = 0.62f, stiffness = 300f)) }
     val sources = remember { List(items.size) { androidx.compose.foundation.interaction.MutableInteractionSource() } }
     val pressedStates = sources.map { it.collectIsPressedAsState() }
     val anyPressed = pressedStates.any { it.value }
     val press by androidx.compose.animation.core.animateFloatAsState(if (anyPressed) 1f else 0f,
         androidx.compose.animation.core.spring(dampingRatio = 0.45f, stiffness = 420f), label = "press")
-    // 透明的条：深浅皮肤用不同的字色 + 柔和的投影，压在任何内容上都读得清
-    val ink = if (dark) Color.White.copy(alpha = 0.92f) else lerp(C.Ink, Color.Black, 0.15f)
-    val sel = if (dark) lerp(C.Clay, Color.White, 0.45f) else C.ClayDeep
-    val textShadow = androidx.compose.ui.graphics.Shadow(
-        if (dark) Color.Black.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.95f), androidx.compose.ui.geometry.Offset(0f, 1f), 6f)
     val shape = CircleShape
-    val barMod = if (lensOn) Modifier.liquidGlass(shape, fill = if (dark) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.08f), shadow = 10.dp,
-        lens = LensSpec(cover = true, band = 16.dp, strength = 0.38f, chroma = 0.07f, spec = 1.1f, glow = 0.08f,
-            tint = if (dark) lerp(C.Card, C.Clay, 0.10f).copy(alpha = 0.12f) else lerp(Color.White, C.Clay, 0.08f).copy(alpha = 0.10f)), source = page)
-        else Modifier.liquidGlass(shape, Glass.BAR, fill = Glass.bar(), shadow = 10.dp)
-    BoxWithConstraints(m.navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp).fillMaxWidth().then(barMod).padding(horizontal = 6.dp, vertical = 6.dp)) {
+    val barMod = if (lensOn) Modifier.liquidGlass(shape, fill = if (dark) Color(0xFF1C1C20).copy(alpha = 0.62f) else Color.White.copy(alpha = 0.62f), shadow = 14.dp,
+        lens = LensSpec(cover = true, band = 16.dp, strength = 0.36f, chroma = 0.06f, spec = 1.1f, glow = 0.08f), source = page)
+        else Modifier.liquidGlass(shape, Glass.BAR, fill = Glass.bar(), shadow = 14.dp)
+    BoxWithConstraints(m.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp).fillMaxWidth().then(barMod).padding(horizontal = 6.dp, vertical = 6.dp)) {
         val tabW = maxWidth / items.size
-        // 水滴：跟着 pos 滑，速度越快横向越长、竖向越扁
-        Box(Modifier.matchParentSize().wrapContentWidth(Alignment.Start)) {
+        // 选中项下面的灰色胶囊（✦ 那一格不垫）
+        if (cur != "ai") Box(Modifier.matchParentSize().wrapContentWidth(Alignment.Start)) {
             Box(Modifier.width(tabW).fillMaxHeight()
                 .offset { androidx.compose.ui.unit.IntOffset((pos.value * tabW.toPx()).toInt(), 0) }
                 .graphicsLayer {
-                    val st = (kotlin.math.abs(pos.velocity) * 0.09f).coerceAtMost(0.42f)
-                    scaleX = 1f + st + 0.09f * press; scaleY = 1f - st * 0.28f + 0.07f * press
+                    val st = (kotlin.math.abs(pos.velocity) * 0.08f).coerceAtMost(0.36f)
+                    scaleX = (1f + st + 0.06f * press) * 0.94f; scaleY = (1f - st * 0.25f + 0.05f * press) * 0.96f
                 }
-                .then(if (lensOn) Modifier.liquidGlass(shape, fill = if (dark) Color.White.copy(alpha = 0.10f) else lerp(Color.White, C.Clay, 0.10f).copy(alpha = 0.30f),
-                    shadow = 3.dp, press = press,
-                    lens = LensSpec(cover = true, strength = 0.32f, chroma = 0.10f, mag = 0.06f, spec = 1.3f, glow = 0.12f), source = page)
-                else Modifier.liquidGlass(shape, fill = if (dark) Color.White.copy(alpha = 0.13f) else lerp(Color.White, C.Clay, 0.12f).copy(alpha = 0.85f), shadow = 0.dp, press = press)))
+                .clip(shape).background(C.Well.copy(alpha = if (dark) 0.95f else 0.92f)))
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            items.forEachIndexed { i, (id, label, icons) ->
+            items.forEachIndexed { i, (id, label) ->
                 val on = id == cur
-                val tint by animateColorAsState(if (on) sel else ink, label = "tab")
+                val tint by animateColorAsState(if (on) C.Clay else C.Ink, label = "tab")
                 if (id == "ai") {
-                    // 正中间的 ✦：一颗淡淡染了皮肤主色的小玻璃圆，里面是主色的两颗星；不带文字，不抢眼
                     Box(Modifier.weight(1f).clip(CircleShape).clickable(interactionSource = sources[i], indication = null) { go(id) }
-                        .semantics { contentDescription = label }.padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
-                        Box(Modifier.size(46.dp).liquidGlass(CircleShape, tint = C.Clay, fill = if (dark) lerp(C.Card, C.Clay, 0.28f).copy(alpha = 0.55f) else lerp(Color.White, C.Clay, 0.16f).copy(alpha = 0.62f),
-                            shadow = 2.dp, press = press * (if (pressedStates[i].value) 1f else 0f)), contentAlignment = Alignment.Center) {
-                            SparkleIcon(textShadow.color.copy(alpha = 0.45f), true, Modifier.size(22.dp).offset(y = 1.dp))
-                            SparkleIcon(sel, true, Modifier.size(22.dp))
+                        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+                        val k = if (pressedStates[i].value) 0.92f else 1f
+                        Box(Modifier.size(50.dp).graphicsLayer { scaleX = k; scaleY = k }
+                            .liquidGlass(CircleShape, fill = C.Glow, shadow = 8.dp), contentAlignment = Alignment.Center) {
+                            SparkleIcon(Color(0xFF111113), true, Modifier.size(22.dp))
                         }
                     }
-                } else Column(Modifier.weight(1f).clip(CircleShape).clickable(interactionSource = sources[i], indication = null) { go(id) }.padding(vertical = 6.dp),
+                } else Column(Modifier.weight(1f).clip(CircleShape).clickable(interactionSource = sources[i], indication = null) { go(id) }.padding(vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box {
-                        // 图标的柔和投影：同一个图标在下面错开 1px、用投影色画一遍
-                        Icon(if (on) icons.first else icons.second, null, tint = textShadow.color.copy(alpha = 0.5f), modifier = Modifier.size(24.dp).offset(y = 1.dp))
-                        Icon(if (on) icons.first else icons.second, null, tint = tint, modifier = Modifier.size(24.dp))
-                    }
-                    Text(label, fontSize = 11.sp, color = tint, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1,
-                        style = LocalTextStyle.current.copy(shadow = textShadow), modifier = Modifier.padding(top = 2.dp))
+                    TabGlyph(id, tint)
+                    Text(label, fontSize = 10.5.sp, color = tint, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1,
+                        modifier = Modifier.padding(top = 3.dp))
                 }
+            }
+        }
+    }
+}
+
+/** 导航条的细线图标：课表（格子）、待办（圈里一个勾）、日历、我的（人）。 */
+@Composable
+fun TabGlyph(id: String, col: Color, size: androidx.compose.ui.unit.Dp = 22.dp) {
+    androidx.compose.foundation.Canvas(Modifier.size(size)) {
+        val w = this.size.width; val sw = w * 0.085f
+        val st = androidx.compose.ui.graphics.drawscope.Stroke(sw, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+        fun o(x: Float, y: Float) = androidx.compose.ui.geometry.Offset(w * x, w * y)
+        when (id) {
+            "table" -> {
+                drawRoundRect(col, o(0.14f, 0.14f), androidx.compose.ui.geometry.Size(w * 0.72f, w * 0.72f), androidx.compose.ui.geometry.CornerRadius(w * 0.16f), style = st)
+                drawLine(col, o(0.14f, 0.38f), o(0.86f, 0.38f), sw)
+                drawLine(col, o(0.42f, 0.38f), o(0.42f, 0.86f), sw)
+            }
+            "todo" -> {
+                drawCircle(col, w * 0.37f, o(0.5f, 0.5f), style = st)
+                val p = androidx.compose.ui.graphics.Path().apply { moveTo(w * 0.34f, w * 0.51f); lineTo(w * 0.46f, w * 0.62f); lineTo(w * 0.67f, w * 0.39f) }
+                drawPath(p, col, style = st)
+            }
+            "calendar" -> {
+                drawRoundRect(col, o(0.14f, 0.2f), androidx.compose.ui.geometry.Size(w * 0.72f, w * 0.66f), androidx.compose.ui.geometry.CornerRadius(w * 0.14f), style = st)
+                drawLine(col, o(0.14f, 0.42f), o(0.86f, 0.42f), sw)
+                drawLine(col, o(0.34f, 0.1f), o(0.34f, 0.26f), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+                drawLine(col, o(0.66f, 0.1f), o(0.66f, 0.26f), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+            }
+            else -> {
+                drawCircle(col, w * 0.17f, o(0.5f, 0.34f), style = st)
+                drawArc(col, 180f, 180f, false, o(0.2f, 0.6f), androidx.compose.ui.geometry.Size(w * 0.6f, w * 0.5f), style = st)
             }
         }
     }
@@ -262,7 +268,7 @@ fun Paged(onBack: () -> Unit, title: String, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(start = 18.dp, top = 12.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
             BackButton(onBack)
-            Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = C.Ink, modifier = Modifier.padding(start = 14.dp))
+            Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = C.Ink, letterSpacing = (-0.3).sp, modifier = Modifier.padding(start = 14.dp))
         }
         content()
     }

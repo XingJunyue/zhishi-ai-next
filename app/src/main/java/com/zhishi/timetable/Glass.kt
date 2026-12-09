@@ -55,32 +55,28 @@ object Glass {
     const val BAR = 0.55f
     const val THICK = 1f
 
-    /** 某一档玻璃的底色。tint = 染色（默认皮肤主色）。 */
-    fun fill(level: Float, tint: Color = C.Clay): Color {
+    /**
+     * 某一档玻璃的底色。Native 风格（知时 AI Next）：面板是近乎白的一层（浅色白 ~82%、深色 #1A1A1D ~78%），
+     * 暖白画布和顶部的雾色透一点上来；不按强调色染色（tint 只在显式传入时用）。
+     */
+    fun fill(level: Float, tint: Color? = null): Color {
         val dark = C.dark
-        // build-14：卡片再清透一点（浅色 16% → 12%、深色 10% → 8%），插画透得更清楚
-        val clear = lerp(Color.White, tint, if (dark) 0.22f else 0.10f).copy(alpha = if (dark) 0.08f else 0.12f)
+        val base = if (dark) Color(0xFF1A1A1D) else Color.White
+        val clear = (if (tint != null) lerp(base, tint, 0.10f) else base).copy(alpha = if (dark) 0.78f else 0.82f)
         if (level <= 0f) return clear
-        // 厚玻璃 ~98.5%：实测 94% 时后面列表的深色字在一整片干净的底上还有 ~8 级灰度的残影，97% 时 ~5 级，仍看得出；
-        // 98.5% 再配上 GlassSheet 加重的遮罩，残影 ≤2 级，肉眼看不出。玻璃感靠亮边、顶部水光和底边暗边。
-        val solid = lerp(C.Card, tint, if (dark) 0.06f else 0.04f).copy(alpha = 0.985f)
+        // 厚玻璃 ~98.5%：底部弹出、对话框，后面的字不透出来
+        val solid = C.Card.copy(alpha = 0.985f)
         return lerp(clear, solid, level.coerceIn(0f, 1f))
     }
 
-    /**
-     * 底部导航条的底：直接从皮肤卡片色出发（不和白色清透层混，深色下不会发灰），
-     * 深色 ~90%、浅色 ~80% 不透明，后面的课表格子只隐约可见，没选中的字也读得清。
-     */
-    fun bar(tint: Color = C.Clay): Color {
+    /** 底部导航条的底（没有透镜时）：浅色白 ~80%、深色 ~86%。 */
+    fun bar(tint: Color? = null): Color {
         val dark = C.dark
-        return lerp(C.Card, tint, if (dark) 0.08f else 0.05f).copy(alpha = if (dark) 0.90f else 0.80f)
+        return (if (dark) Color(0xFF1C1C20) else Color.White).copy(alpha = if (dark) 0.86f else 0.80f)
     }
 
-    /** 输入框的底：比厚玻璃再略深一点的皮肤色，几乎不透（后面什么都透不过来），和底部弹出区分开。 */
-    fun field(): Color {
-        val dark = C.dark
-        return lerp(C.Card, C.Sand, if (dark) 0.85f else 0.65f).copy(alpha = 0.96f)
-    }
+    /** 输入框的底：well 色，几乎不透。 */
+    fun field(): Color = C.Well.copy(alpha = 0.96f)
 }
 
 /**
@@ -233,8 +229,8 @@ fun Modifier.liquidGlass(
     press: Float = 0f,
 ): Modifier = composed {
     val dark = C.dark
-    val t = tint ?: C.Clay
-    val base = fill ?: Glass.fill(level, t)
+    val t = tint ?: C.Ink
+    val base = fill ?: Glass.fill(level, tint)
     val pr = press.coerceIn(0f, 1.2f)
     // 越实的玻璃，顶部柔光越淡（免得盖住字）；按下去时更亮
     val hiA = ((if (dark) 0.16f else 0.30f) * (1f - 0.55f * level.coerceIn(0f, 1f)) + 0.12f * pr).coerceAtMost(0.6f)

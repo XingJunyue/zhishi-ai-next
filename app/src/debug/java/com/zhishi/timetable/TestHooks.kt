@@ -33,8 +33,7 @@ object TestHooks {
         // 强制更新弹窗：假装查到了版本号 N 的新版（CI 上的版本号总是最新，平时永远弹不出来）
         if (i.hasExtra("fakeneed")) c.getSharedPreferences("upd", Context.MODE_PRIVATE).edit()
             .putInt("need", i.getIntExtra("fakeneed", 0)).putString("needNotes", "测试用的更新说明").putLong("checked", System.currentTimeMillis()).apply()
-        i.getStringExtra("skin")?.let { Skins.setSkin(c, Skins.byId(it)) }
-        if (i.hasExtra("mode")) Skins.setMode(c, i.getIntExtra("mode", 0))
+        if (i.hasExtra("mode")) Look.setMode(c, i.getIntExtra("mode", 0))
         i.getStringExtra("wtint")?.let { v -> WidgetStyle.KINDS.forEach { WidgetStyle.setTint(c, v, it) } }
         if (i.hasExtra("wclear")) WidgetStyle.KINDS.forEach { WidgetStyle.setClear(c, i.getIntExtra("wclear", WidgetStyle.CLEAR_DEFAULT), kind = it) }
         i.getStringExtra("wallpaper")?.let { wallpaper(c, it == "dark") }
@@ -310,7 +309,7 @@ object TestHooks {
             p.shader = android.graphics.RadialGradient(w * 0.5f, h * 0.42f, w * 0.55f, blob, blob and 0x00FFFFFF, android.graphics.Shader.TileMode.CLAMP)
             cv.drawCircle(w * 0.5f, h * 0.42f, w * 0.55f, p)
             android.app.WallpaperManager.getInstance(c).setBitmap(b, null, true, android.app.WallpaperManager.FLAG_SYSTEM)
-            Log.i("ZhishiTest", "wallpaper ${if (dark) "dark" else "light"} -> ${WallTint.read(c)}")
+            Log.i("ZhishiTest", "wallpaper ${if (dark) "dark" else "light"}")
         } catch (x: Throwable) { Log.w("ZhishiTest", "wallpaper failed: $x") }
     }
 
@@ -356,7 +355,7 @@ object TestHooks {
             .apply()
         c.getSharedPreferences("look", Context.MODE_PRIVATE).edit().putString("skin", "nosuchskin").putInt("mode", 7).apply()
         c.getSharedPreferences("widget", Context.MODE_PRIVATE).edit().putString("style", "???").putString("tint", "???").putInt("clear", 500).apply()
-        Skins.init(c)
+        Look.init(c)
         Log.i("ZhishiTest", "oldformat written")
     }
 }

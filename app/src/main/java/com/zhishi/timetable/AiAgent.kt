@@ -49,28 +49,25 @@ class AiAgent(var client: AiClient, private val maxRounds: Int = 4) {
                 .put("done", t.done).put("pinned", t.pin).put("remind", if (t.remind) "${t.before} min before" else "off")
                 .also { j -> if (t.course.isNotBlank()) j.put("course", t.course); if (t.note.isNotBlank()) j.put("note", t.note.take(200)) })
         } })
-        ctx.put("skins", JSONArray().also { a -> env.skins.forEach { a.put("${it.first} (${it.second})") } })
-        ctx.put("settings", JSONObject().put("skin", s.skin).put("mode", listOf("system", "light", "dark")[s.mode.coerceIn(0, 2)])
-            .put("skin_rotation", listOf("off", "random", "favorites")[s.rotMode.coerceIn(0, 2)]).put("rotation_every", listOf("launch", "daily", "weekly")[s.rotEvery.coerceIn(0, 2)])
-            .put("favorite_skins", JSONArray(s.favs))
+        ctx.put("settings", JSONObject().put("mode", listOf("system", "light", "dark")[s.mode.coerceIn(0, 2)])
             .put("timetable_widget", look(s.widgetCourse)).put("todo_widget", look(s.widgetTodo))
             .put("show_weekend", s.showWeekend).put("show_other_week_courses", s.showOff).put("show_level_tags", s.showLevel).put("show_level_tags_in_widget", s.widgetLevel))
         val langName = mapOf("zh" to "简体中文", "en" to "English", "fr" to "Français", "ja" to "日本語", "ko" to "한국어", "de" to "Deutsch", "es" to "Español")[lang] ?: "the user's language"
         return """You are the assistant inside 知时 AI (Zhishi AI), a student timetable and to-do app.
 Answer in $langName, briefly and warmly, as plain text (no Markdown: no **, no #, no tables; simple "- " lists are fine).
-- To change anything (courses, term, period times, to-dos, skins, widgets, settings) you MUST call the tools; you cannot change data any other way.
+- To change anything (courses, term, period times, to-dos, light/dark mode, widgets, settings) you MUST call the tools; you cannot change data any other way.
 - Tool calls take effect immediately. After all your tool calls the app shows the user one undo prompt for the whole batch, so do not ask the user to confirm; just make the change and then say in one short sentence what you changed.
 - Only say something was changed if you called a tool for it and its result says "applied". Never answer a change request with text alone.
 - Use ids from the context below. Weekday 1=Monday … 7=Sunday. Dates are local time. Resolve relative dates ("tomorrow", "next Friday") from "now".
 - Batch several changes in one reply when the user asks for several things.
 - For questions about the timetable or to-dos, answer from the context; do not call tools.
 - If something is ambiguous (e.g. two courses with the same name), ask a short question instead of guessing.
-- Changing the language is not possible from chat; you can open the "me" page instead.
+- Changing the language is not possible from chat; you can open the "me" page instead. The app has no skins or themes besides light/dark mode.
 Current app data (JSON):
 $ctx"""
     }
 
-    private fun look(w: WidgetLook) = JSONObject().put("style", w.style).put("glass_color", if (w.tint == WidgetStyleIds.SKIN) "skin" else "wallpaper")
+    private fun look(w: WidgetLook) = JSONObject().put("style", w.style)
         .put("transparency", w.clear).put("shade", listOf("follow_app", "light", "dark")[w.dmode.coerceIn(0, 2)])
 
     /** 历史别太长：只留最近的，并且从一条用户消息开始（不能把工具调用和它的结果拆开）。 */

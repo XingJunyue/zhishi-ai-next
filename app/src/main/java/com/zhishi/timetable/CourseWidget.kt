@@ -149,7 +149,7 @@ object CourseWidgets {
 
     /** 样式相关的签名（皮肤、深浅、样式、玻璃颜色、透明度、壁纸颜色、语言）。 */
     private fun styleSig(c: Context, kind: String): String =
-        "${Tr.lang}|${WidgetStyle.pal(c, kind).hashCode()}|${WidgetStyle.classic(c, kind)}|${WidgetStyle.tint(c, kind)}|${WidgetStyle.clear(c, kind)}|${WidgetStyle.mode(c, kind)}|${WallTint.read(c)}|${Skins.byId(c.getSharedPreferences("look", Context.MODE_PRIVATE).getString("skin", null)).id}"
+        "${Tr.lang}|${WidgetStyle.pal(c, kind).hashCode()}|${WidgetStyle.classic(c, kind)}|${WidgetStyle.tint(c, kind)}|${WidgetStyle.clear(c, kind)}|${WidgetStyle.mode(c, kind)}"
 
     /**
      * 安排下一次重画（时刻由 [nextTick] 算）：课表小部件今天还有课（上课中要显示剩余时间）就在下一分钟，没课了就到明天 0 点；
@@ -190,8 +190,6 @@ object CourseWidgets {
         val hasCourse = big.isNotEmpty() || small.isNotEmpty()
         val hasTodo = tBig.isNotEmpty() || tSmall.isNotEmpty()
         if (!hasCourse && !hasTodo) { schedule(c, null); lastSig = ""; lastTodoSig = ""; lastRowSig = ""; lastStructSig = ""; return }
-        // 皮肤轮换（每天 / 每周）：App 没打开时也由小部件的 0 点刷新带着换
-        try { SkinRotation.onTick(c) } catch (x: Throwable) {}
         val list = if (hasCourse) today(c) else emptyList()
         val todos = if (hasTodo) TodoStore.all(c) else emptyList()
         val nowMs = System.currentTimeMillis()
@@ -306,11 +304,10 @@ object CourseWidgets {
     private fun usePal(c: Context, kind: String) {
         CLASSIC = WidgetStyle.classic(c, kind)
         CLEAR = WidgetStyle.clear(c, kind)
-        val wall = if (!CLASSIC && WidgetStyle.followWall(c, kind)) WallTint.read(c) else null
-        WALL = wall != null
-        val p = if (wall != null) WallTint.pal(wall, Skins.byId(c.getSharedPreferences("look", Context.MODE_PRIVATE).getString("skin", null))) else WidgetStyle.pal(c, kind)
+        WALL = false
+        val p = WidgetStyle.pal(c, kind)
         PAL = p; DARK = p.dark
-        INK = p.i(p.ink); SUB = p.i(p.soft); ACC = p.i(p.deep); ACC_PALE = p.i(p.pale); ON_ACC = p.i(p.onAcc)
+        INK = p.i(p.ink); SUB = p.i(p.soft); ACC = p.i(p.acc); ACC_PALE = p.i(p.pale); ON_ACC = p.i(p.onAcc)
         CREAM = p.i(p.bg); FREE_BG = p.i(p.card); NEXT_BG = p.i(p.sagePale); NEXT_FG = p.i(p.sageInk)
     }
 
@@ -366,7 +363,7 @@ object CourseWidgets {
     /** 左边竖条的颜色：关联了课就用那门课的颜色，否则已过期用「重要」的暖色、其余用主色。 */
     private fun todoBar(t: Todo, state: Int, all: List<Slot>): Pair<Int, Int> {
         val s = if (t.course.isBlank()) null else all.firstOrNull { it.name.trim() == t.course.trim() }
-        if (s != null) return courseToneArgb(courseColorArgb(s, all), PAL)
+        if (s != null) return PAL.i(PAL.sand) to SUB
         return if (state == 0) LevelTag.bg(2, DARK) to LevelTag.fg(2, DARK) else ACC_PALE to ACC
     }
 
@@ -409,7 +406,7 @@ object CourseWidgets {
     private fun todoRow(d: D, x: Float, y: Float, w: Float, t: Todo, st: Int, all: List<Slot>, wide: Boolean) {
         val h = rowH(wide); val R = x + w
         val red = LevelTag.fg(2, DARK)
-        d.glass(x + 0.6f, y + 0.6f, R - 0.6f, y + h - 0.6f, if (wide) 14f else 13f, NEXT_BG, WallTint.innerAlpha(CLEAR, DARK))
+        d.glass(x + 0.6f, y + 0.6f, R - 0.6f, y + h - 0.6f, if (wide) 14f else 13f, NEXT_BG, WidgetGlass.innerAlpha(CLEAR, DARK))
         val (_, deep) = todoBar(t, st, all)
         val (ct, cf, cb) = todoChip(st)
         if (wide) {
@@ -528,13 +525,11 @@ object CourseWidgets {
             // 经典样式（改成液态玻璃之前、build-9 的样子）：实心的皮肤底色 + 淡插画，字不加任何阴影
             d.halo = 0
             d.round(0f, 0f, lw, lh, 22f, if (free) FREE_BG else CREAM)
-            faintArt(c, cv, lw, lh)
         } else {
             d.halo = haloColor()
             // 液态玻璃底：很清透的一层（按透明度设置），字区再叠一层局部淡底；顶部水光、底边暗边、左上亮右下淡的亮边。不模糊。
             // 跟随皮肤时再铺一层很淡的皮肤插画；跟随壁纸时不铺（插画和壁纸会打架）
             glassCard(cv, lw, lh)
-            if (!WALL) faintArt(c, cv, lw, lh)
             // 质感照导航条里选中的水滴（滑块）：spec 1.3、内发光 0.12，和里面的小玻璃块一致
             glassShine(cv, lw, lh, R_CARD, 1.4f, spec = 1.3f, glow = 0.12f)
         }
@@ -556,31 +551,7 @@ object CourseWidgets {
     }
 
     /** 字的细影：经典样式没有；液态玻璃只有一道 0.7px 的细影（深色玻璃暗影、浅色玻璃淡白影，玻璃越透越明显），不加模糊光晕。 */
-    private fun haloColor(): Int = if (CLASSIC) 0 else withAlpha(if (DARK) 0xFF000000.toInt() else 0xFFFFFFFF.toInt(), WallTint.shadowAlpha(CLEAR, DARK))
-
-    // 皮肤插画的淡淡一层：取插画顶部（主体在右上角）铺满卡片，透明度压低，字在左边不受影响
-    private var artId = 0
-    private var artBmp: Bitmap? = null
-    private fun art(c: Context): Bitmap? {
-        val s = Skins.byId(c.getSharedPreferences("look", Context.MODE_PRIVATE).getString("skin", null))
-        val id = s.art(DARK)
-        if (id == 0) return null
-        if (id != artId || artBmp == null) {
-            artBmp = try { android.graphics.BitmapFactory.decodeResource(c.resources, id, android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }) } catch (x: Throwable) { null }
-            artId = id
-        }
-        return artBmp
-    }
-    private fun faintArt(c: Context, cv: Canvas, lw: Float, lh: Float) {
-        val a = art(c) ?: return
-        val srcH = (a.width * lh / lw).toInt().coerceIn(1, a.height)
-        val r = if (CLASSIC) 22f else R_CARD
-        val clip = Path().apply { addRoundRect(RectF(0f, 0f, lw, lh), r, r, Path.Direction.CW) }
-        cv.save(); cv.clipPath(clip)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { alpha = if (CLASSIC) (if (DARK) 120 else 110) else (if (DARK) 40 else 36) }
-        cv.drawBitmap(a, android.graphics.Rect(0, 0, a.width, srcH), RectF(0f, 0f, lw, lh), p)
-        cv.restore()
-    }
+    private fun haloColor(): Int = if (CLASSIC) 0 else withAlpha(if (DARK) 0xFF000000.toInt() else 0xFFFFFFFF.toInt(), WidgetGlass.shadowAlpha(CLEAR, DARK))
 
     private const val R_CARD = 26f
 
@@ -592,11 +563,11 @@ object CourseWidgets {
     private fun glassCard(cv: Canvas, w: Float, h: Float) {
         val tinted = mix(PAL.i(PAL.bg), PAL.i(PAL.acc), 0.06f)
         // 透明度 90 → 100：底色走向导航条选中水滴的颜色（和小玻璃块同一个）
-        val fill = mix(tinted, dropTone(), WallTint.toBar(CLEAR))
+        val fill = mix(tinted, dropTone(), WidgetGlass.toBar(CLEAR))
         val rect = RectF(0f, 0f, w, h)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(fill, WallTint.fillAlpha(CLEAR, DARK)) }
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(fill, WidgetGlass.fillAlpha(CLEAR, DARK)) }
         cv.drawRoundRect(rect, R_CARD, R_CARD, p)
-        val pa = WallTint.plateAlpha(CLEAR)
+        val pa = WidgetGlass.plateAlpha(CLEAR)
         val plate = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = android.graphics.LinearGradient(0f, 0f, w * 0.8f, h * 0.35f, intArrayOf(withAlpha(fill, pa), withAlpha(fill, pa * 0.55f), withAlpha(fill, 0f)),
                 floatArrayOf(0f, 0.55f, 1f), android.graphics.Shader.TileMode.CLAMP)
@@ -697,7 +668,7 @@ object CourseWidgets {
     /** 导航条选中水滴的颜色：深色白、浅色白微染主色 10%（MainActivity.BottomBar）。 */
     private fun dropTone(): Int = if (DARK) 0xFFFFFFFF.toInt() else mix(0xFFFFFFFF.toInt(), PAL.i(PAL.acc), 0.10f)
     /** 小玻璃块的底色：透明度 90 → 100 时走向水滴的颜色，拉满时和卡片底一样。 */
-    private fun innerTone(col: Int): Int = mix(col, dropTone(), WallTint.toBar(CLEAR))
+    private fun innerTone(col: Int): Int = mix(col, dropTone(), WidgetGlass.toBar(CLEAR))
 
     private fun withAlpha(c: Int, a: Float): Int = (((c ushr 24) * a.coerceIn(0f, 1f)).toInt() shl 24) or (c and 0x00FFFFFF)
     private fun mix(a: Int, b: Int, k: Float): Int {
@@ -800,7 +771,7 @@ object CourseWidgets {
         val week = Term.weekNow(c)
         d.text(header() + (if (week != null) " · " + tr("第 {0} 周", week) else ""), L, 11f, 11f, SUB, maxW = w * 0.55f)
         d.text(tr("今天 {0} 节 · 第 {1} 节", n.total, n.index), R, 11f, 11f, SUB, align = 2)
-        val (lightC, deepC) = courseToneArgb(courseColorArgb(s, all), PAL)
+        val lightC = ACC_PALE; val deepC = ACC
         val nextH = if (n.next != null) 46f else 0f
         val top = 33f
         val bottom = h - p - (if (n.next != null) nextH + 10f else 0f)
@@ -828,7 +799,7 @@ object CourseWidgets {
         // 下一节
         n.next?.let { nx ->
             val ny = h - p - nextH
-            d.glass(L, ny, R, h - p, 14f, NEXT_BG, WallTint.innerAlpha(CLEAR, DARK))
+            d.glass(L, ny, R, h - p, 14f, NEXT_BG, WidgetGlass.innerAlpha(CLEAR, DARK))
             val q = L + 11f
             val head = tr("下一节 {0}", hm(nx.from)) + (secText(c, nx)?.let { " · $it" } ?: "")
             d.text(head, q, ny + 6f, 10f, NEXT_FG, true, maxW = w * 0.55f)
@@ -842,7 +813,7 @@ object CourseWidgets {
 
     private fun smallCard(c: Context, d: D, w: Float, h: Float, n: Now, all: List<Slot>) {
         val s = n.main!!; val m = Term.nowMin(); val p = 13f; val L = p; val R = w - p
-        val (lightC, deepC) = courseToneArgb(courseColorArgb(s, all), PAL)
+        val lightC = ACC_PALE; val deepC = ACC
         d.chip(if (n.live) tr("上课中") else untilText(s.from - m), L, p - 2f, 9f, if (n.live) ON_ACC else ACC, if (n.live) ACC else ACC_PALE, true)
         if (Term.widgetLevel(c)) d.chip(Slot.LEVELS[s.level.coerceIn(0, 2)], R, p - 2f, 9f, LevelTag.fg(s.level, DARK), LevelTag.bg(s.level, DARK), right = true)
         val top = 37f
@@ -862,7 +833,7 @@ object CourseWidgets {
         val ny = py + 9f
         val nb = h - p
         if (nb - ny < 26f) return
-        d.glass(L, ny, R, nb, 13f, NEXT_BG, WallTint.innerAlpha(CLEAR, DARK))
+        d.glass(L, ny, R, nb, 13f, NEXT_BG, WidgetGlass.innerAlpha(CLEAR, DARK))
         val nx = n.next
         if (nx == null) { d.text(tr("这是今天最后一节"), (L + R) / 2, ny + (nb - ny) / 2 - 7f, 10f, NEXT_FG, true, 1); return }
         d.text(tr("下一节 {0}", hm(nx.from)) + (if (nx.room.isNotBlank()) " · " + nx.room else ""), L + 9f, ny + 5f, 9f, NEXT_FG, true, maxW = R - L - 18f)
@@ -929,16 +900,17 @@ object WidgetStyle {
     /** 液态玻璃的颜色来源：跟随壁纸（默认）/ 跟随皮肤。`tint` = wall | skin。经典样式不受影响，始终跟皮肤。 */
     const val WALL = "wall"
     const val SKIN = "skin"
-    val TINTS = listOf(WALL to "跟随壁纸", SKIN to "跟随皮肤")
+    val TINTS = listOf(WALL to "跟随壁纸", SKIN to "跟随 App")
     fun tint(c: Context, kind: String = COURSE): String = if (read(c, kind, "tint") == SKIN) SKIN else WALL
-    fun followWall(c: Context, kind: String = COURSE) = tint(c, kind) == WALL
+    /** 知时 AI Next 没有皮肤、也不读壁纸颜色：小部件一律用 App 的 Native 配色（tint 仍存着，只为云同步原样透传）。 */
+    fun followWall(c: Context, kind: String = COURSE) = false
     fun setTint(c: Context, v: String, kind: String = COURSE) { migrate(c, kind); p(c).edit().putString(key(kind, "tint"), if (v == SKIN) SKIN else WALL).apply(); ver.value++; CourseWidgets.safeUpdate(c); CloudSync.localChanged(c) }
 
     /** 玻璃透明度 0..100（%），默认 65（build-21 起上限 100，拉满 = 导航条那么透）。 */
     const val CLEAR_DEFAULT = 65
-    fun clear(c: Context, kind: String = COURSE): Int { migrate(c, kind); return int(c, key(kind, "clear"), CLEAR_DEFAULT).coerceIn(0, WallTint.MAX) }
+    fun clear(c: Context, kind: String = COURSE): Int { migrate(c, kind); return int(c, key(kind, "clear"), CLEAR_DEFAULT).coerceIn(0, WidgetGlass.MAX) }
     /** 改透明度：马上存、预览马上变；redraw = false 时先不重画桌面（拖动滑块中途），松手后再重画。 */
-    fun setClear(c: Context, v: Int, redraw: Boolean = true, kind: String = COURSE) { migrate(c, kind); p(c).edit().putInt(key(kind, "clear"), v.coerceIn(0, WallTint.MAX)).apply(); ver.value++; if (redraw) { CourseWidgets.safeUpdate(c); CloudSync.localChanged(c) } }
+    fun setClear(c: Context, v: Int, redraw: Boolean = true, kind: String = COURSE) { migrate(c, kind); p(c).edit().putInt(key(kind, "clear"), v.coerceIn(0, WidgetGlass.MAX)).apply(); ver.value++; if (redraw) { CourseWidgets.safeUpdate(c); CloudSync.localChanged(c) } }
 
     /** 深浅：0 跟随 App（皮肤的浅色 / 深色设置）、1 浅色、2 深色。跟随壁纸的玻璃按壁纸自动选深浅，不看这个。 */
     val MODES = listOf("跟随 App", "浅色", "深色")
@@ -946,9 +918,8 @@ object WidgetStyle {
     fun setMode(c: Context, v: Int, kind: String = COURSE) { migrate(c, kind); p(c).edit().putInt(key(kind, "dmode"), v.coerceIn(0, 2)).apply(); ver.value++; CourseWidgets.safeUpdate(c); CloudSync.localChanged(c) }
     /** 这种小部件用的皮肤配色（当前皮肤 + 自己的深浅设置）。 */
     fun pal(c: Context, kind: String = COURSE): Pal {
-        val s = Skins.byId(try { c.getSharedPreferences("look", Context.MODE_PRIVATE).getString("skin", null) } catch (x: ClassCastException) { null })
-        val dark = when (mode(c, kind)) { 1 -> false; 2 -> true; else -> Skins.palFor(c).dark }
-        return if (dark) s.dark else s.light
+        val dark = when (mode(c, kind)) { 1 -> false; 2 -> true; else -> Look.palFor(c).dark }
+        return Look.pal(dark)
     }
     val ver = androidx.compose.runtime.mutableStateOf(0)
 }
@@ -1032,4 +1003,31 @@ class TodoRows(private val c: Context, private val id: Int, private val wide: Bo
 class TodoWidget2 : AppWidgetProvider() {
     override fun onUpdate(c: Context, m: AppWidgetManager, ids: IntArray) = CourseWidgets.refreshNow(c)
     override fun onAppWidgetOptionsChanged(c: Context, m: AppWidgetManager, id: Int, o: Bundle) = CourseWidgets.refresh(c)
+}
+
+/**
+ * 小部件液态玻璃的透明度换算（原来在 WallTint 里，去掉「跟随壁纸」后只留这几个纯函数，单测 WidgetGlassTest）。
+ * 透明度 0..100%：0–90 时 0% ≈ 75% 实，默认 65% ≈ 26% 实，90% ≈ 7.5% 实；90 → 100 往 App 底部导航条选中的玻璃水滴靠：
+ * 拉满时卡片底和里面的小玻璃块都 = 水滴的底（深色白 10%、浅色 30%），字区淡底完全去掉。
+ */
+object WidgetGlass {
+    const val MAX = 100
+    /** 90 → 100 这一段走到哪了（0..1）。 */
+    fun toBar(clear: Int): Float = ((clear.coerceIn(0, MAX) - 90) / 10f).coerceIn(0f, 1f)
+    fun barFill(dark: Boolean): Float = if (dark) 0.10f else 0.30f
+    fun fillAlpha(clear: Int, dark: Boolean = false): Float {
+        val c = clear.coerceIn(0, MAX)
+        val base = 0.75f * (1f - minOf(c, 90) / 100f)
+        return base + (barFill(dark) - base) * toBar(c)
+    }
+    /** 字区那层局部淡底：0–90 玻璃越透这层越实一点；90 → 100 淡出到 0。 */
+    fun plateAlpha(clear: Int): Float = (0.08f + 0.30f * minOf(clear.coerceIn(0, MAX), 90) / 100f) * (1f - toBar(clear))
+    /** 字的细影强度（0..1）。 */
+    fun shadowAlpha(clear: Int, dark: Boolean): Float =
+        ((if (dark) 0.40f else 0.30f) + (if (dark) 0.40f else 0.45f) * clear.coerceIn(0, MAX) / 100f).coerceAtMost(1f)
+    /** 小玻璃块（下一节）的不透明度。 */
+    fun innerAlpha(clear: Int, dark: Boolean): Float {
+        val a = if (dark) 0.55f else 0.50f
+        return a + (barFill(dark) - a) * toBar(clear)
+    }
 }

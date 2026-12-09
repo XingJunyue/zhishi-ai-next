@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,7 +41,7 @@ import androidx.compose.ui.unit.sp
 import java.time.LocalDate
 
 /** 待办的暖色点（日历上和课的点区分开）。 */
-val TodoDot = Color(0xFFE8956A)
+val TodoDot = Color(0xFF8E8E93)
 
 /** 截止时间的说法：昨天 8:00 / 今天 22:00 / 明天 全天 / 周三 8:00 / 11月30日 8:00（不是今年就带年份）。 */
 fun dueText(due: Long, allDay: Boolean = false): String {
@@ -84,43 +85,41 @@ fun TodoScreen() {
         }
     }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 16.dp, top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(tr("待办"), fontSize = 30.sp, fontWeight = FontWeight.Bold, color = C.Ink)
-                Text(if (g.open.isEmpty()) tr("都做完啦")
-                    else (if (g.lateN > 0) tr("已过期 {0} 项", g.lateN) + " · " else "") + tr("今天 {0} 项 · 之后 {1} 项", g.todayN, g.laterN),
-                    fontSize = 14.sp, color = C.Soft, modifier = Modifier.padding(top = 2.dp))
-            }
+        // 顶栏（Native）：右上角圆按钮（排序和置顶、添加），下面是 34sp 的大标题
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.weight(1f))
             if (g.open.size > 1 || sorting) {
-                Box(Modifier.padding(end = 10.dp).size(42.dp).glassButton(CircleShape, tint = C.Clay, fill = if (sorting) C.Clay.copy(alpha = 0.85f) else null) { sorting = !sorting },
+                Box(Modifier.padding(end = 10.dp).size(42.dp).glassButton(CircleShape, fill = if (sorting) C.Ink else null, shadow = 5.dp) { sorting = !sorting },
                     contentAlignment = Alignment.Center) {
                     Icon(if (sorting) Icons.Filled.Check else Icons.Filled.Menu, if (sorting) tr("完成排序") else tr("排序和置顶"),
-                        tint = if (sorting) C.OnClay else C.Ink, modifier = Modifier.size(21.dp))
+                        tint = if (sorting) C.Cream else C.Ink, modifier = Modifier.size(20.dp))
                 }
             }
-            if (!sorting) Box(Modifier.size(42.dp).glassButton(CircleShape) { edit = newTodo() to true },
-                contentAlignment = Alignment.Center) { Icon(Icons.Filled.Add, tr("添加待办"), tint = C.Ink, modifier = Modifier.size(22.dp)) }
+            if (!sorting) CircleBtn(tr("添加待办"), onClick = { edit = newTodo() to true }) { PlusGlyph() }
         }
+        Text(tr("待办"), fontSize = 34.sp, fontWeight = FontWeight.Bold, color = C.Ink, letterSpacing = (-0.5).sp,
+            modifier = Modifier.padding(start = 22.dp, top = 6.dp, bottom = 4.dp))
         if (all.isEmpty()) {
-            Column(Modifier.padding(22.dp).fillMaxWidth().liquidGlass(RoundedCornerShape(24.dp)).padding(22.dp),
+            Column(Modifier.padding(16.dp).fillMaxWidth().liquidGlass(RoundedCornerShape(26.dp), shadow = 8.dp).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                InkArt(InkKind.TODO, size = 116.dp)
-                Text(tr("还没有待办"), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = C.Ink, modifier = Modifier.padding(top = 4.dp))
+                Box(Modifier.size(60.dp).clip(RoundedCornerShape(18.dp)).background(C.Well), contentAlignment = Alignment.Center) { TabGlyph("todo", C.Soft, 28.dp) }
+                Text(tr("还没有待办"), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = C.Ink, modifier = Modifier.padding(top = 12.dp))
                 Text(tr("记下作业、实验报告、考试，可以关联到某门课，到点提醒你。"), fontSize = 13.sp, color = C.Soft, lineHeight = 20.sp,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 6.dp, bottom = 14.dp))
                 PrimaryButton(tr("添加待办")) { edit = newTodo() to true }
             }
         } else if (sorting) TodoSortList(g, now)
-        else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 110.dp)) {
+        else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 110.dp)) {
+            item(key = "summary") { TodoSummary(all, g, now) }
             fun section(title: String, l: List<Todo>) {
                 if (l.isEmpty()) return
                 item(key = "h$title") {
-                    Row(Modifier.padding(start = 6.dp, top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = C.Ink)
-                        Text("  ${l.size}", fontSize = 13.sp, color = C.Faint)
-                    }
+                    Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = C.Soft, modifier = Modifier.padding(start = 10.dp, top = 18.dp, bottom = 8.dp))
                 }
-                items(l, key = { it.id }) { t -> TodoRow(t, now, onToggle = { TodoStore.toggle(c, t) }, onOpen = { edit = t to false }, onDelete = { TodoStore.remove(c, t.id) }) }
+                itemsIndexed(l, key = { _, t -> t.id }) { i, t ->
+                    TodoRow(t, now, onToggle = { TodoStore.toggle(c, t) }, onOpen = { edit = t to false }, onDelete = { TodoStore.remove(c, t.id) },
+                        first = i == 0, last = i == l.lastIndex)
+                }
             }
             section(tr("置顶"), g.pinned)
             section(tr("已过期"), g.overdue)
@@ -134,42 +133,81 @@ fun TodoScreen() {
     }
 }
 
-/** 一条待办：左边圆形勾选框，右滑 / 左滑删除。 */
+/**
+ * 待办页顶上的两张小卡（Native 的 hero）：「今天到期 N 项 · 最早 HH:mm」和「本周 N 项 · 已完成 M」。
+ * 都从待办本身算，不另存。
+ */
+@Composable
+private fun TodoSummary(all: List<Todo>, g: Todos.Groups, now: Long) {
+    val today = Todos.dayOfMs(now)
+    val todayOpen = all.filter { !it.done && it.due >= 0 && Todos.dayOf(it) == today }
+    val earliest = todayOpen.filter { !it.allDay && it.due >= now }.minOfOrNull { it.due }
+    val mon = Term.mondayOf(today)
+    val week = all.filter { !it.done && it.due >= 0 && Todos.dayOf(it).let { d -> d != null && d in mon..mon + 6 } }.size
+    val done = all.count { it.done }
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        SummaryCard(tr("今天到期"), todayOpen.size, when {
+            earliest != null -> tr("最早 {0}", Term.clock(Todos.minuteOf(earliest)))
+            g.lateN > 0 -> tr("已过期 {0} 项", g.lateN)
+            else -> tr("没有要赶的")
+        }, Modifier.weight(1f))
+        SummaryCard(tr("本周"), week, tr("已完成 {0}", done), Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun SummaryCard(label: String, n: Int, sub: String, m: Modifier) {
+    Column(m.liquidGlass(RoundedCornerShape(24.dp), shadow = 8.dp).padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Text(label, fontSize = 13.sp, color = C.Soft, fontWeight = FontWeight.SemiBold)
+        HeroNumber("$n", tr("项"), 36.sp)
+        Text(sub, fontSize = 12.sp, color = C.Soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * 一条待办：左边圆形勾选框，右滑 / 左滑删除。同一组的几条连成一块白色面板（first / last 决定圆角，中间一道 hairline）。
+ * 已过期、今天要交的时间用琥珀色；完成的划掉、变淡。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TodoRow(t: Todo, now: Long, onToggle: () -> Unit, onOpen: () -> Unit, onDelete: (() -> Unit)?) {
+fun TodoRow(t: Todo, now: Long, onToggle: () -> Unit, onOpen: () -> Unit, onDelete: (() -> Unit)?, first: Boolean = true, last: Boolean = true) {
+    val r = 24.dp
+    val shape = RoundedCornerShape(if (first) r else 0.dp, if (first) r else 0.dp, if (last) r else 0.dp, if (last) r else 0.dp)
     val body = @Composable {
         val late = Todos.overdue(t, now)
-        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).liquidGlass(RoundedCornerShape(18.dp))
-            .clickable { onOpen() }.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            val ring by animateColorAsState(if (t.done) C.Clay else C.Faint, label = "ring")
-            Box(Modifier.size(24.dp).clip(CircleShape).background(if (t.done) C.Clay else Color.Transparent).border(1.8.dp, ring, CircleShape).clickable { onToggle() },
-                contentAlignment = Alignment.Center) { if (t.done) Text("✓", fontSize = 13.sp, color = C.OnClay, fontWeight = FontWeight.Bold) }
-            Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (t.pin && !t.done) PinMark(C.Clay, Modifier.padding(end = 5.dp))
-                    Text(t.title, fontSize = 15.sp, color = if (t.done) C.Faint else C.Ink, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        textDecoration = if (t.done) TextDecoration.LineThrough else null)
+        val todayDue = !t.done && t.due >= 0 && Todos.dayOf(t) == Todos.dayOfMs(now)
+        Column(Modifier.fillMaxWidth().clip(shape).background(Glass.fill(Glass.CLEAR)).clickable { onOpen() }) {
+            if (!first) Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(0.6.dp).background(C.Hair))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                val ring by animateColorAsState(if (t.done) C.Soft else if (late || todayDue) C.Clay else C.Faint, label = "ring")
+                Box(Modifier.size(22.dp).clip(CircleShape).background(if (t.done) C.Well else Color.Transparent).border(1.6.dp, ring, CircleShape).clickable { onToggle() },
+                    contentAlignment = Alignment.Center) { if (t.done) Text("✓", fontSize = 12.sp, color = C.Soft, fontWeight = FontWeight.Bold) }
+                Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (t.pin && !t.done) PinMark(C.Ink, Modifier.padding(end = 5.dp))
+                        Text(t.title, fontSize = 16.sp, color = if (t.done) C.Soft else C.Ink, fontWeight = if (todayDue || late) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis, textDecoration = if (t.done) TextDecoration.LineThrough else null)
+                    }
+                    val sub = listOfNotNull(t.course.ifBlank { null }, if (t.remind && t.due >= 0 && !t.done && t.before > 0) beforeText(t.before, t.allDay) else null, t.note.ifBlank { null }).joinToString(" · ")
+                    if (sub.isNotEmpty() || late) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                        if (late) Text(tr("已过期"), fontSize = 12.sp, color = C.Clay, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(end = 6.dp))
+                        if (sub.isNotEmpty()) Text(sub, fontSize = 13.sp, color = C.Soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        if (t.remind && t.due >= 0 && !t.done) Icon(Icons.Outlined.Notifications, null, tint = C.Tert, modifier = Modifier.padding(start = 4.dp).size(13.dp))
+                    }
                 }
-                val sub = listOfNotNull(dueText(t.due, t.allDay).ifEmpty { null }, t.note.ifBlank { null }).joinToString(" · ")
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 3.dp)) {
-                    if (late) Text(tr("已过期"), fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(end = 6.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFFD9785A)).padding(horizontal = 5.dp, vertical = 1.dp))
-                    if (sub.isNotEmpty()) Text(sub, fontSize = 12.sp, color = if (late) Color(0xFFC2603F) else C.Soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    if (t.remind && t.due >= 0 && !t.done) Icon(Icons.Outlined.Notifications, null, tint = C.Faint, modifier = Modifier.padding(start = 4.dp).size(14.dp))
-                }
+                val due = if (t.done) tr("已完成") else if (t.due < 0) "" else if (todayDue && !t.allDay) Term.clock(Todos.minuteOf(t.due)) else dueText(t.due, t.allDay)
+                if (due.isNotEmpty()) Text(due, fontSize = 15.sp, color = if (late || todayDue) C.Ink else C.Soft, fontWeight = if (late || todayDue) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1, modifier = Modifier.padding(start = 10.dp).widthIn(max = 120.dp))
             }
-            if (t.course.isNotBlank()) Text(t.course, fontSize = 11.sp, color = C.ClayDeep, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 8.dp).widthIn(max = 96.dp).clip(RoundedCornerShape(8.dp)).background(C.ClayPale.copy(alpha = 0.85f)).padding(horizontal = 7.dp, vertical = 3.dp))
         }
     }
-    if (onDelete == null) { body(); return }
+    if (onDelete == null) { Box(Modifier.padding(vertical = 3.dp)) { body() }; return }
     val st = rememberSwipeToDismissBoxState(confirmValueChange = { v -> if (v != SwipeToDismissBoxValue.Settled) { onDelete(); true } else false })
     SwipeToDismissBox(st, backgroundContent = {
-        // 只在真的滑动时才画红底：卡片是半透明的，不然红色会透出来
-        if (st.dismissDirection != SwipeToDismissBoxValue.Settled) Box(Modifier.fillMaxSize().padding(vertical = 4.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xFFD9785A).copy(alpha = 0.85f)).padding(horizontal = 20.dp),
+        // 只在真的滑动时才画底：卡片是半透明的，不然底色会透出来
+        if (st.dismissDirection != SwipeToDismissBoxValue.Settled) Box(Modifier.fillMaxSize().clip(shape).background(C.Ink).padding(horizontal = 20.dp),
             contentAlignment = if (st.dismissDirection == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd) {
-            Text(tr("删除"), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(tr("删除"), color = C.Cream, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
     }) { body() }
 }
@@ -201,9 +239,9 @@ fun TodoSheet(start: Todo, isNew: Boolean, onSave: (Todo) -> Unit, onDelete: () 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (isNew) tr("添加待办") else tr("编辑待办"), fontSize = 21.sp, fontWeight = FontWeight.Bold, color = C.Ink, modifier = Modifier.weight(1f))
                 val ok = t.title.isNotBlank()
-                Text(tr("保存"), fontSize = 15.sp, color = if (ok) C.OnClay else C.Faint, fontWeight = FontWeight.SemiBold,
+                Text(tr("保存"), fontSize = 15.sp, color = if (ok) C.Cream else C.Faint, fontWeight = FontWeight.SemiBold,
                     style = LocalTextStyle.current.copy(shadow = null),
-                    modifier = Modifier.glassButton(RoundedCornerShape(12.dp), tint = C.Clay, fill = if (ok) C.Clay.copy(alpha = 0.92f) else C.Sand, shadow = 0.dp, enabled = ok) {
+                    modifier = Modifier.glassButton(CircleShape, fill = if (ok) C.Ink else C.Sand, shadow = 0.dp, enabled = ok) {
                         onSave(tidy(t))
                     }.padding(horizontal = 18.dp, vertical = 8.dp))
             }
@@ -385,7 +423,7 @@ private fun SortSection(title: String, list: List<Todo>, now: Long) {
     var dragId by remember { mutableStateOf<String?>(null) }
     var dy by remember { mutableStateOf(0f) }
     val step = with(androidx.compose.ui.platform.LocalDensity.current) { (SORT_ROW + SORT_GAP).toPx() }
-    Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = C.Ink, modifier = Modifier.padding(start = 6.dp, top = 16.dp, bottom = 6.dp))
+    Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = C.Soft, modifier = Modifier.padding(start = 10.dp, top = 16.dp, bottom = 6.dp))
     for (id in ids) {
         val t = byId[id] ?: continue
         key(id) {
@@ -393,14 +431,14 @@ private fun SortSection(title: String, list: List<Todo>, now: Long) {
             Row(Modifier.padding(vertical = SORT_GAP / 2).fillMaxWidth().height(SORT_ROW)
                 .zIndex(if (dragging) 1f else 0f)
                 .graphicsLayer { translationY = if (dragging) dy else 0f; val k = if (dragging) 1.02f else 1f; scaleX = k; scaleY = k }
-                .liquidGlass(RoundedCornerShape(18.dp)).padding(start = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                .liquidGlass(RoundedCornerShape(20.dp), shadow = 4.dp).padding(start = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(40.dp).clip(CircleShape).clickable { TodoStore.togglePin(c, t) }, contentAlignment = Alignment.Center) {
                     PinMark(if (t.pin) C.Clay else C.Faint.copy(alpha = 0.6f), size = 18.dp)
                 }
                 Column(Modifier.weight(1f).padding(start = 4.dp)) {
                     Text(t.title, fontSize = 15.sp, color = C.Ink, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val sub = if (t.due < 0) tr("没有截止时间") else dueText(t.due, t.allDay)
-                    Text(sub, fontSize = 12.sp, color = if (Todos.overdue(t, now)) Color(0xFFC2603F) else C.Soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(sub, fontSize = 12.sp, color = if (Todos.overdue(t, now)) C.Clay else C.Soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 // 拖动把手
                 Box(Modifier.size(44.dp).pointerInput(id) {

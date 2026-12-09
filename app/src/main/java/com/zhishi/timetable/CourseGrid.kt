@@ -57,35 +57,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
-// ---------------- 配色 ----------------
-
-/** 课块配色：浅底 + 同色系深字，对比度够。 */
-val COURSE_COLORS = listOf(
-    Color(0xFFF9D5DD) to Color(0xFF86283F), Color(0xFFFCE0CC) to Color(0xFF85400F), Color(0xFFFAEAC0) to Color(0xFF72540A),
-    Color(0xFFE2EFC6) to Color(0xFF465E14), Color(0xFFD1EDDA) to Color(0xFF215C37), Color(0xFFCBEBE7) to Color(0xFF1B5A55),
-    Color(0xFFD2E6F7) to Color(0xFF1C4F7A), Color(0xFFDADFF9) to Color(0xFF303C85), Color(0xFFE5D8F6) to Color(0xFF513085),
-    Color(0xFFF2D6EE) to Color(0xFF752A6C), Color(0xFFEDE2D0) to Color(0xFF5A4527), Color(0xFFDCE4EB) to Color(0xFF364858)
-)
-
-/** 每门课一个颜色：按课名哈希，撞色时往后挪，同一张课表里尽量不重复。 */
-fun coursePalette(courses: List<Slot>): Map<String, Pair<Color, Color>> {
-    val out = HashMap<String, Pair<Color, Color>>()
-    val used = HashSet<Int>()
-    for (n in courses.map { it.name.trim() }.distinct().sorted()) {
-        var h = Math.floorMod(n.hashCode(), COURSE_COLORS.size)
-        var k = 0
-        while (h in used && k < COURSE_COLORS.size) { h = (h + 1) % COURSE_COLORS.size; k++ }
-        used += h; if (used.size >= COURSE_COLORS.size) used.clear()
-        out[n] = COURSE_COLORS[h]
-    }
-    return out
-}
-internal fun colorOf(s: Slot, pal: Map<String, Pair<Color, Color>>) =
-    if (s.color in COURSE_COLORS.indices) COURSE_COLORS[s.color] else pal[s.name.trim()] ?: COURSE_COLORS[Math.floorMod(s.name.trim().hashCode(), COURSE_COLORS.size)]
-
-/** 小部件用：这门课的（浅底, 深字）颜色，和课表里一致。 */
-fun courseColorArgb(s: Slot, all: List<Slot>): Pair<Int, Int> = colorOf(s, coursePalette(all)).let { it.first.toArgb() to it.second.toArgb() }
-
 private fun md(epochDay: Long): Pair<Int, Int> { val d = LocalDate.ofEpochDay(epochDay); return d.monthValue to d.dayOfMonth }
 private fun ymd(epochDay: Long): String { val d = LocalDate.ofEpochDay(epochDay); return "${d.year}/${d.monthValue}/${d.dayOfMonth}" }
 fun dateText(epochDay: Long): String {
@@ -130,7 +101,6 @@ fun TimetableScreen() {
     var ver by remember { mutableStateOf(0) }
     val all = remember(ver, AiData.ver.value) { Term.desired(c) }
     val courses = remember(all) { all.filter { it.kind == "course" } }
-    val pal = remember(courses) { coursePalette(courses) }
     val starts = remember(ver, AiData.ver.value) { Term.secStarts(c) }
     val ends = remember(ver, AiData.ver.value) { Term.secEnds(c) }
     val term = remember(ver, AiData.ver.value) { Term.termStart(c) }
@@ -290,49 +260,46 @@ fun TimetableScreen() {
     val shownWeek: Int? = if (term >= 0) pager.currentPage + 1 else null
 
     Column(Modifier.fillMaxSize()) {
-        // ----- 顶栏：大号「第 N 周」，下面今天的星期和日期；右边加课 / 导入、学期设置 -----
-        Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 14.dp, top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable { showTerm = true }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+        // ----- 顶栏（Native）：左边圆按钮（学期与显示）、中间「第 N 周 ⌄」玻璃胶囊（点开学期设置）、右边 ＋（添加与导入） -----
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            CircleBtn(tr("学期与显示"), onClick = { showTerm = true }) { CalGlyph(C.Ink) }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Row(Modifier.glassButton(CircleShape, shadow = 5.dp) { showTerm = true }.padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                     AnimatedContent(shownWeek, transitionSpec = {
                         val up = (targetState ?: 0) > (initialState ?: 0)
                         (slideInVertically { if (up) it / 2 else -it / 2 } + fadeIn()) togetherWith (slideOutVertically { if (up) -it / 2 else it / 2 } + fadeOut())
                     }, label = "week") { wk ->
-                        Text(if (wk == null) tr("课表") else tr("第{0}周", wk), fontSize = 30.sp, fontWeight = FontWeight.Bold, color = C.Ink, maxLines = 1)
+                        Text(if (term < 0) tr("设置开学日期") else if (wk == null) tr("课表") else tr("第{0}周", wk), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = C.Ink, maxLines = 1)
                     }
-                    val tag = when {
-                        shownWeek == null -> null
-                        shownWeek == nowWeek -> null
-                        nowWeek != null && nowWeek > total && shownWeek == pages -> tr("学期已结束")
-                        else -> tr("回到本周")
-                    }
-                    if (tag != null) Text(tag, fontSize = 11.sp, color = C.ClayDeep, maxLines = 1, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(start = 10.dp).glassButton(RoundedCornerShape(10.dp), shadow = 3.dp, enabled = nowWeek != null && shownWeek != nowWeek) { scope.launch { pager.animateScrollToPage(((nowWeek ?: 1) - 1).coerceIn(0, pages - 1)) } }
-                            .padding(horizontal = 8.dp, vertical = 3.dp))
+                    Text(" ⌄", fontSize = 13.sp, color = C.Soft)
                 }
-                val td = LocalDate.ofEpochDay(today)
-                Text(
-                    if (term < 0) tr("点这里设置开学日期") else dayLabel(td.dayOfWeek.value) + " " + "${td.monthValue}.${td.dayOfMonth}" +
-                        (if (nowWeek != null && nowWeek > total) "  · " + tr("学期已结束") else if (nowWeek != null && nowWeek < 1) "  · " + tr("还没开学") else ""),
-                    fontSize = 15.sp, color = if (term < 0) C.ClayDeep else C.Soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
             }
-            TopIcon(onClick = { importMenu = true }) { Icon(Icons.Filled.Add, tr("添加与导入"), tint = C.Ink, modifier = Modifier.size(22.dp)) }
-            TopIcon(onClick = { showTerm = true }) { CalGlyph(C.Ink) }
+            CircleBtn(tr("添加与导入"), onClick = { importMenu = true }) { PlusGlyph() }
         }
-        busy?.let { Row(Modifier.padding(horizontal = 18.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(14.dp), color = C.Clay, strokeWidth = 2.dp); Text("  $it", fontSize = 12.sp, color = C.Soft) } }
+        // 翻到了别的周：一行小字「回到本周」
+        val tag = when {
+            shownWeek == null || shownWeek == nowWeek -> null
+            nowWeek != null && nowWeek > total && shownWeek == pages -> tr("学期已结束")
+            else -> tr("回到本周")
+        }
+        if (tag != null) Text(tag, fontSize = 12.sp, color = C.Soft, fontWeight = FontWeight.Medium, maxLines = 1,
+            modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp).clip(CircleShape)
+                .clickable(enabled = nowWeek != null && shownWeek != nowWeek) { scope.launch { pager.animateScrollToPage(((nowWeek ?: 1) - 1).coerceIn(0, pages - 1)) } }
+                .padding(horizontal = 10.dp, vertical = 3.dp))
+        busy?.let { Row(Modifier.padding(horizontal = 18.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(14.dp), color = C.Ink, strokeWidth = 2.dp); Text("  $it", fontSize = 12.sp, color = C.Soft) } }
         msg?.let { m ->
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp)).background(C.ClayPale).padding(horizontal = 12.dp, vertical = 8.dp),
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).liquidGlass(RoundedCornerShape(16.dp), shadow = 2.dp).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(m, fontSize = 12.sp, color = C.ClayDeep, lineHeight = 17.sp, modifier = Modifier.weight(1f))
+                Text(m, fontSize = 12.sp, color = C.Ink, lineHeight = 17.sp, modifier = Modifier.weight(1f))
                 if (shot != null && review == null) Text(tr("自己填"), fontSize = 12.sp, color = C.Ink, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { msg = null; review = emptyList() }.padding(6.dp))
                 Text("✕", fontSize = 13.sp, color = C.Soft, modifier = Modifier.clip(CircleShape).clickable { msg = null }.padding(6.dp))
             }
         }
 
-        // ----- 现在 / 下一节 -----
+        // ----- 现在：正在上 / 下一节 的大字（只在看本周时） -----
         AnimatedVisibility(shownWeek == nowWeek || term < 0, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            NowStrip(courses, nowWeek, pal) { s, d -> edit = s to d; editNew = false }
+            NowHero(courses, nowWeek, term >= 0) { s, d -> edit = s to d; editNew = false }
         }
 
         // ----- 格子 -----
@@ -340,7 +307,7 @@ fun TimetableScreen() {
         HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
             val week: Int? = if (term >= 0) page + 1 else null
             val monday = if (week != null) term + (week - 1) * 7L else Term.mondayOf(today)
-            WeekGrid(courses, pal, days, week, monday, today, starts, ends, showOff,
+            WeekGrid(courses, days, week, monday, today, starts, ends, showOff,
                 onOpen = { s, d -> edit = s to d; editNew = false }, onAdd = ::addAt,
                 onImport = { importMenu = true }, onNew = { addAt(Term.weekday().coerceAtMost(if (weekend) 7 else 5), 1) })
         }
@@ -469,8 +436,8 @@ private fun ImportSheet(onClose: () -> Unit, onAdd: () -> Unit, onPick: (String)
 @Composable
 private fun SheetRow(mark: String, t: String, sub: String, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onClick() }.padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(C.ClayPale), contentAlignment = Alignment.Center) {
-            Text(mark, fontSize = 15.sp, color = C.ClayDeep, fontWeight = FontWeight.Bold)
+        Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(C.Well), contentAlignment = Alignment.Center) {
+            Text(mark, fontSize = 15.sp, color = C.Ink, fontWeight = FontWeight.Bold)
         }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(t, fontSize = 15.sp, color = C.Ink, fontWeight = FontWeight.Medium)
@@ -481,18 +448,16 @@ private fun SheetRow(mark: String, t: String, sub: String, onClick: () -> Unit) 
 
 // ---------------- 现在 / 下一节 ----------------
 
-/** 课表顶上的一条：正在上的课（还剩多久）或下一节（多久后），今天的课上完了就说一声。
+/**
+ * 课表顶上的大字（Native 的 hero）：「正在上 · 课名」/ 还剩「32 分钟」/ 教室和下课时间 / 下一节；
+ * 课间是「下一节 · 课名」/ 还有多久上课；今天的课上完了、今天没课各有一句。
  *
- * 闪退记录（build-15～17）：今天的课全部上完后，从小部件进 App、导入课表后回到课表页，首帧组合 ArrayIndexOutOfBoundsException
- * （IntStack.peek2 / ComposerImpl.endRoot）。根源是这块在 Compose 编译器 1.5.x + 运行时 1.7（BOM 2024.09）下组栈错位：
- * 最早是 inline 的 Row 里用带标签的 return 提前返回，build-17 拆成 DoneToday() 后仍是「同一个 Row 里按条件换内容 + 按条件拼 clickable」。
- * 现在的写法（build-18 重做）：
- *  - 整个函数没有任何提前 return；
- *  - 「上完啦」和「正在上 / 下一节」是两个各自完整的 composable，各有自己的 Row 和固定的 Modifier 链，不在 inline 布局里切换内容；
- *  - 两个分支用 key 隔开，状态从一种切到另一种时整组替换，不会复用对方的槽位。
- * 以后改这里也照这个规矩：inline 布局（Row / Column / Box）的内容里不写 return，不按条件拼 Modifier 链。 */
+ * 闪退记录（build-15～17）：inline 布局（Row / Column / Box）的内容里写带标签的 return、或按条件切换内容和 Modifier 链，
+ * 在 Compose 编译器 1.5.x + 运行时 1.7 下会让组栈错位（IntStack.peek2 / ComposerImpl.endRoot）。
+ * 所以这里每种状态是一个各自完整的 composable，用 key 隔开，函数里没有提前 return，Modifier 链是固定的。
+ */
 @Composable
-private fun NowStrip(courses: List<Slot>, week: Int?, pal: Map<String, Pair<Color, Color>>, onOpen: (Slot, Int) -> Unit) {
+private fun NowHero(courses: List<Slot>, week: Int?, termSet: Boolean, onOpen: (Slot, Int) -> Unit) {
     var tick by remember { mutableStateOf(0) }
     Every(30_000) { tick++ }
     val d = Term.weekday()
@@ -501,93 +466,107 @@ private fun NowStrip(courses: List<Slot>, week: Int?, pal: Map<String, Pair<Colo
     val n = remember(todays, m) { if (todays.isEmpty()) null else CourseWidgets.plan(todays, m) }
     val s = n?.main
     when {
-        n == null -> Unit
-        s == null -> key("done") { DoneTodayStrip() }
-        else -> key("next") { NextStrip(s, n.live, m, pal) { onOpen(s, d) } }
+        courses.isEmpty() -> Unit
+        n == null -> key("free") { HeroFree(termSet) }
+        s == null -> key("done") { HeroDone(todays.size) }
+        else -> key("now") { HeroNow(s, n.live, n.next, m) { onOpen(s, d) } }
     }
 }
 
-/** 今天的课都上完了：一条静态的玻璃条，不可点。 */
-@Composable
-private fun DoneTodayStrip() {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).liquidGlass(RoundedCornerShape(18.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text("✓", fontSize = 14.sp, color = C.SageInk, fontWeight = FontWeight.Bold, modifier = Modifier.padding(end = 10.dp))
-        Text(tr("今天的课上完啦"), fontSize = 13.sp, color = C.Soft)
-    }
-}
+/** 时长的大字和单位：不到 100 分钟写分钟，再长写小时。 */
+private fun heroSpan(min: Int): Pair<String, String> =
+    if (min < 100) "${min.coerceAtLeast(1)}" to tr("分钟") else "${(min + 30) / 60}" to tr("小时")
 
-/** 正在上 / 下一节：点一下打开这节课。 */
 @Composable
-private fun NextStrip(s: Slot, live: Boolean, m: Int, pal: Map<String, Pair<Color, Color>>, onClick: () -> Unit) {
-    val (bg, fg) = courseTone(colorOf(s, pal), C.dark, C.Card)
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).liquidGlass(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        LiveDot(live, bg)
-        Column(Modifier.weight(1f).padding(start = 10.dp)) {
-            Text(if (live) tr("正在上") + " · " + Term.clock(s.from) + "–" + Term.clock(s.to) else tr("下一节") + " · " + Term.clock(s.from),
-                fontSize = 11.sp, color = C.Faint, maxLines = 1)
-            Text(s.name + if (s.room.isNotBlank()) "  @" + s.room else "", fontSize = 14.sp, color = C.Ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun HeroNow(s: Slot, live: Boolean, next: Slot?, m: Int, onClick: () -> Unit) {
+    val left = if (live) s.to - m else s.from - m
+    val (num, unit) = heroSpan(left)
+    val room = s.room.trim()
+    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp).clip(RoundedCornerShape(22.dp)).clickable(onClick = onClick)
+        .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            HeroDot(live)
+            Text(if (live) tr("正在上 · {0}", s.name) else tr("下一节 · {0}", s.name), fontSize = 14.sp, color = C.Soft, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 7.dp))
         }
-        val left = if (live) s.to - m else s.from - m
-        val txt = if (live) tr("还剩 {0} 分钟", left) else if (left >= 60) tr("{0} 小时后", (left + 30) / 60) else tr("{0} 分钟后", left.coerceAtLeast(1))
-        Text(txt, fontSize = 12.sp, color = if (live) C.OnClay else fg, fontWeight = FontWeight.SemiBold, maxLines = 1,
-            modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(if (live) C.Clay else bg).padding(horizontal = 9.dp, vertical = 4.dp))
+        Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.Bottom) {
+            HeroNumber(num, unit, 60.sp)
+            if (!live) Text(tr("后上课"), fontSize = 15.sp, color = C.Soft, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 6.dp, bottom = 10.dp))
+        }
+        val line = if (live) (if (room.isNotEmpty()) tr("{0}，{1} 下课", room, Term.clock(s.to)) else tr("{0} 下课", Term.clock(s.to)))
+            else (if (room.isNotEmpty()) tr("{0}，{1} 上课", room, Term.clock(s.from)) else tr("{0} 上课", Term.clock(s.from)))
+        Text(line, fontSize = 16.sp, color = C.Ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (next != null) Text(listOf(if (live) tr("下一节 {0}", next.name) else tr("之后 {0}", next.name), Term.clock(next.from), next.room.trim()).filter { it.isNotEmpty() }.joinToString(" · "),
+            fontSize = 13.sp, color = C.Soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
     }
 }
 
-/** 左边的小圆点：正在上的课会呼吸闪烁（动画放在单独的 composable 里，正在上 / 下一节切换时不会错位）。 */
+/** 今天的课都上完了。 */
 @Composable
-private fun LiveDot(live: Boolean, bg: Color) {
-    if (live) BreathingDot() else Box(Modifier.size(9.dp).clip(CircleShape).background(bg))
+private fun HeroDone(count: Int) {
+    Column(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 12.dp, bottom = 10.dp)) {
+        Text(tr("今天 · {0} 节课", count), fontSize = 14.sp, color = C.Soft, fontWeight = FontWeight.SemiBold)
+        Text(tr("上完了"), fontSize = 40.sp, color = C.Ink, fontWeight = FontWeight.Medium, letterSpacing = (-1).sp, modifier = Modifier.padding(top = 2.dp))
+        Text(tr("今天的课上完啦"), fontSize = 14.sp, color = C.Soft, modifier = Modifier.padding(top = 2.dp))
+    }
+}
+
+/** 今天没有课（或者还没设开学日期）。 */
+@Composable
+private fun HeroFree(termSet: Boolean) {
+    val td = LocalDate.ofEpochDay(Term.todayEpoch())
+    Column(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 12.dp, bottom = 10.dp)) {
+        Text(dayLabel(td.dayOfWeek.value) + " · " + "${td.monthValue}.${td.dayOfMonth}", fontSize = 14.sp, color = C.Soft, fontWeight = FontWeight.SemiBold)
+        Text(tr("今天没有课"), fontSize = 34.sp, color = C.Ink, fontWeight = FontWeight.Medium, letterSpacing = (-0.8).sp, modifier = Modifier.padding(top = 2.dp))
+        if (!termSet) Text(tr("点上面的「设置开学日期」，单双周和非本周的课才分得清"), fontSize = 13.sp, color = C.Soft, lineHeight = 19.sp, modifier = Modifier.padding(top = 2.dp))
+    }
+}
+
+/** 正在上：琥珀色小圆点轻轻呼吸；课间：灰色小圆点（动画放在单独的 composable 里）。 */
+@Composable
+private fun HeroDot(live: Boolean) {
+    if (live) BreathingDot() else Box(Modifier.size(7.dp).clip(CircleShape).background(C.Faint))
 }
 
 @Composable
 private fun BreathingDot() {
     val t = rememberInfiniteTransition(label = "live")
     val a by t.animateFloat(0.35f, 1f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "a")
-    Box(Modifier.size(9.dp).clip(CircleShape).background(C.Clay.copy(alpha = a)))
+    Box(Modifier.size(7.dp).clip(CircleShape).background(C.Clay.copy(alpha = a)))
 }
 
 // ---------------- 一周的格子 ----------------
 
 @Composable
 private fun WeekGrid(
-    courses: List<Slot>, pal: Map<String, Pair<Color, Color>>, days: List<Int>, week: Int?, monday: Long, today: Long,
+    courses: List<Slot>, days: List<Int>, week: Int?, monday: Long, today: Long,
     starts: List<Int>, ends: List<Int>, showOff: Boolean, onOpen: (Slot, Int) -> Unit, onAdd: (Int, Int) -> Unit,
     onImport: () -> Unit = {}, onNew: () -> Unit = {}
 ) {
     val n = starts.size.coerceAtLeast(1)
-    val leftW = 48.dp
+    val leftW = 40.dp
     var tick by remember { mutableStateOf(0) }
     Every(60_000) { tick++ }
     val now = remember(tick) { Term.nowMin() }
-    Column(Modifier.fillMaxSize()) {
-        // 表头：星期一行、日期一行；今天的日期是一颗柔和的圆角胶囊
-        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+    // 一块液态玻璃面板装着整周的格子；下面给浮起来的导航条留出位置
+    Column(Modifier.fillMaxSize().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 92.dp)
+        .liquidGlass(RoundedCornerShape(26.dp), shadow = 10.dp)) {
+        // 表头：星期一行、日期一行；今天用琥珀色
+        Row(Modifier.fillMaxWidth().padding(start = 2.dp, end = 6.dp, top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (Tr.cjk) tr("{0}月", md(monday).first) else LocalDate.ofEpochDay(monday).month.getDisplayName(java.time.format.TextStyle.SHORT, Tr.locale()),
-                fontSize = 12.sp, color = C.Soft, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, lineHeight = 14.sp, modifier = Modifier.width(leftW))
+                fontSize = 11.sp, color = C.Tert, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, lineHeight = 13.sp, modifier = Modifier.width(leftW))
             for (d in days) {
                 val day = monday + (d - 1)
                 val isToday = day == today
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(dayShort(d), fontSize = 13.sp, color = if (isToday) C.ClayDeep else C.Soft, fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
-                    Box(Modifier.padding(top = 4.dp).size(34.dp).clip(RoundedCornerShape(12.dp))
-                        .background(if (isToday) (if (C.dark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.85f)) else Color.Transparent),
-                        contentAlignment = Alignment.Center) {
-                        Text("${md(day).second}", fontSize = 17.sp, color = if (isToday) C.ClayDeep else C.Ink, fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
-                    }
+                    Text(dayShort(d), fontSize = 12.sp, color = if (isToday) C.Clay else C.Soft, fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+                    Text("${md(day).second}", fontSize = 16.sp, color = if (isToday) C.Clay else C.Ink, fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1, modifier = Modifier.padding(top = 1.dp))
                 }
             }
         }
-        BoxWithConstraints(Modifier.fillMaxSize().padding(top = 4.dp)) {
-            val bottomPad = 96.dp   // 底部导航条盖住的高度
+        BoxWithConstraints(Modifier.fillMaxSize().padding(top = 2.dp)) {
+            val bottomPad = 8.dp
             val rowH = maxOf(60.dp, (maxHeight - bottomPad - 8.dp) / n)
             val colW: Dp = (maxWidth - leftW - 8.dp) / days.size
             val density = LocalDensity.current
@@ -601,24 +580,17 @@ private fun WeekGrid(
                         onAdd(days[di], si + 1)
                     }
                 }) {
-                    // 今天这一列：一层很淡的玻璃底
                     val ti = days.indexOfFirst { monday + (it - 1) == today }
-                    if (ti >= 0) Box(Modifier.offset(x = leftW + colW * ti).width(colW).height(rowH * n).clip(RoundedCornerShape(16.dp))
-                        .background((if (C.dark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.32f))))
-                    // 左边：每节的上课 / 下课时间，一条细虚线时间轴，每节开头一个小圆点；正在上的那一节用主色
-                    val lineX = leftW - 5.dp
-                    val dash = C.Faint.copy(alpha = 0.45f)
-                    androidx.compose.foundation.Canvas(Modifier.offset(x = lineX).width(1.dp).height(rowH * n)) {
-                        drawLine(dash, Offset(0f, 0f), Offset(0f, size.height), 1.2f, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6f, 6f)))
-                    }
+                    // 左边：节次号 + 上课 / 下课时间（第三级灰），正在上的那一节用琥珀色；每节之间一道 hairline
                     for (i in 0 until n) {
                         val e = ends.getOrElse(i) { starts[i] + 45 }
                         val cur = ti >= 0 && now in starts[i] until e
-                        Box(Modifier.offset(x = lineX - 2.5.dp, y = rowH * i + 9.dp).size(6.dp).clip(CircleShape).background(if (cur) C.Clay else C.Faint.copy(alpha = 0.6f)))
-                        Column(Modifier.offset(y = rowH * i).width(leftW - 10.dp).height(rowH).padding(top = 3.dp, bottom = 4.dp), horizontalAlignment = Alignment.End) {
-                            Text(Term.clock(starts[i]).padStart(5, '0'), fontSize = 12.sp, color = if (cur) C.ClayDeep else C.Soft, fontWeight = if (cur) FontWeight.SemiBold else FontWeight.Normal, lineHeight = 14.sp, maxLines = 1)
+                        if (i > 0) Box(Modifier.offset(x = leftW, y = rowH * i).width(colW * days.size).height(0.6.dp).background(C.Hair.copy(alpha = 0.6f)))
+                        Column(Modifier.offset(y = rowH * i).width(leftW - 4.dp).height(rowH).padding(top = 4.dp, bottom = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("${i + 1}", fontSize = 12.sp, color = if (cur) C.Clay else C.Soft, fontWeight = FontWeight.SemiBold, lineHeight = 14.sp, maxLines = 1)
+                            Text(Term.clock(starts[i]), fontSize = 9.sp, color = if (cur) C.Clay else C.Tert, lineHeight = 11.sp, maxLines = 1)
                             Spacer(Modifier.weight(1f))
-                            Text(Term.clock(e).padStart(5, '0'), fontSize = 11.sp, color = if (cur) C.ClayDeep else C.Faint, lineHeight = 13.sp, maxLines = 1)
+                            Text(Term.clock(e), fontSize = 9.sp, color = C.Tert, lineHeight = 11.sp, maxLines = 1)
                         }
                     }
                     // 课块：本周的在上；非本周的只在空位上淡淡显示
@@ -632,16 +604,19 @@ private fun WeekGrid(
                         (if (showOff) off.filter { o -> cur.none { it.d == o.d && it.a <= o.b && o.a <= it.b } }.distinctBy { Triple(it.d, it.a, it.b) } else emptyList())
                     for (k in shown) {
                         val live = ti >= 0 && k.on && days.indexOf(k.d) == ti && now in k.s.from until k.s.to
-                        CourseBlock(k, colorOf(k.s, pal), live,
+                        // 已经上完的课（本周今天以前的几天、今天已经下课的）淡到 45%
+                        val day = monday + (k.d - 1)
+                        val past = k.on && (day < today || (day == today && k.s.to <= now))
+                        CourseBlock(k, live, past,
                             Modifier.offset(x = leftW + colW * days.indexOf(k.d) + 2.dp, y = rowH * (k.a - 1) + 2.dp)
                                 .size(colW - 4.dp, rowH * (k.b - k.a + 1) - 4.dp)) { onOpen(k.s, k.d) }
                     }
-                    // 现在的时间线
+                    // 现在的时间线（琥珀色）
                     if (ti >= 0) {
                         val y = nowY(now, starts, ends, rowH)
                         if (y != null) {
-                            Box(Modifier.offset(x = leftW + colW * ti - 4.dp, y = y - 4.dp).size(8.dp).clip(CircleShape).background(C.ClayDeep))
-                            Box(Modifier.offset(x = leftW + colW * ti, y = y - 1.dp).width(colW).height(2.dp).clip(RoundedCornerShape(1.dp)).background(C.ClayDeep))
+                            Box(Modifier.offset(x = leftW + colW * ti - 3.dp, y = y - 3.dp).size(6.dp).clip(CircleShape).background(C.Clay))
+                            Box(Modifier.offset(x = leftW + colW * ti, y = y - 0.75.dp).width(colW).height(1.5.dp).clip(RoundedCornerShape(1.dp)).background(C.Clay))
                         }
                     }
                 }
@@ -654,10 +629,10 @@ private fun WeekGrid(
 /** 还没有课时：一笔水墨圆相里三道短横，下面两个大按钮。 */
 @Composable
 private fun EmptyTable(m: Modifier, onImport: () -> Unit, onNew: () -> Unit) {
-    Column(m.padding(horizontal = 28.dp).fillMaxWidth().liquidGlass(RoundedCornerShape(28.dp), Glass.BAR).padding(22.dp),
+    Column(m.padding(horizontal = 18.dp).fillMaxWidth().padding(22.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        InkArt(InkKind.TABLE, size = 128.dp)
-        Text(tr("还没有课"), fontSize = 20.sp, fontFamily = Serif, fontWeight = FontWeight.Bold, color = C.Ink, modifier = Modifier.padding(top = 6.dp))
+        Box(Modifier.size(64.dp).clip(RoundedCornerShape(20.dp)).background(C.Well), contentAlignment = Alignment.Center) { TabGlyph("table", C.Soft, 30.dp) }
+        Text(tr("还没有课"), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = C.Ink, modifier = Modifier.padding(top = 14.dp))
         Text(tr("从教务网站、截图或文件导入；也可以直接点格子加课。"), fontSize = 13.sp, color = C.Soft, lineHeight = 20.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
         Spacer(Modifier.height(16.dp))
         PrimaryButton(tr("导入课表")) { onImport() }
@@ -682,22 +657,22 @@ private fun nowY(now: Int, starts: List<Int>, ends: List<Int>, rowH: Dp): Dp? {
 private class Fit(val name: Int, val room: Int, val teacher: Int)
 
 @Composable
-private fun CourseBlock(k: Block, col0: Pair<Color, Color>, live: Boolean, m: Modifier, onClick: () -> Unit) {
-    val (bg, fg) = courseTone(col0, C.dark, C.Card)
+private fun CourseBlock(k: Block, live: Boolean, past: Boolean, m: Modifier, onClick: () -> Unit) {
+    val (bg, fg) = courseTone(C.dark)
     val c0 = LocalContext.current
     val tm = rememberTextMeasurer()
     val density = LocalDensity.current
     // 出现时轻轻浮上来
     val appear = remember { Animatable(0f) }
     LaunchedEffect(Unit) { appear.animateTo(1f, tween(320, easing = FastOutSlowInEasing)) }
-    val shape = RoundedCornerShape(14.dp)
-    // 正在上的课加一圈细细的同色描边
-    Box(m.graphicsLayer { alpha = appear.value; translationY = (1f - appear.value) * 12f }
-        // 液态玻璃课块：保留课程颜色，但半透（插画透出来），加亮边和顶部水光
-        .liquidGlass(shape, tint = fg, fill = if (k.on) bg.copy(alpha = if (C.dark) 0.64f else 0.68f) else Glass.fill(Glass.CLEAR), shadow = if (k.on) 3.dp else 0.dp)
-        .then(if (live) Modifier.border(1.5.dp, fg.copy(alpha = 0.6f), shape) else Modifier)
+    val shape = RoundedCornerShape(12.dp)
+    // Native：课块是 well 色的实心块 + 墨色字，不给每门课上彩色；正在上的那节是白底 + 1.5dp 琥珀描边；上完的淡到 45%；非本周的只是一圈虚边
+    val fill = when { !k.on -> Color.Transparent; live -> C.Card; else -> bg }
+    val edge = when { live -> C.Clay; !k.on -> C.Hair; else -> Color.Transparent }
+    Box(m.graphicsLayer { alpha = appear.value * (if (past && !live) 0.45f else 1f); translationY = (1f - appear.value) * 12f }
+        .clip(shape).background(fill).border(if (live) 1.5.dp else 1.dp, edge, shape)
         .clickable { onClick() }) {
-        val tc = if (k.on) fg else C.Faint
+        val tc = if (k.on) fg else C.Tert
         val showLvl = Term.showLevel(c0)
         val lvl = k.s.level.coerceIn(0, 2)
         val tag: String? = when {
@@ -734,8 +709,8 @@ private fun CourseBlock(k: Block, col0: Pair<Color, Color>, live: Boolean, m: Mo
                 if (fit.teacher > 0) Text(k.s.teacher, style = sTeach, color = tc.copy(alpha = 0.72f), maxLines = fit.teacher, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
                 Spacer(Modifier.weight(1f))
                 if (tag != null) Text(tag, fontSize = 9.sp, lineHeight = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
-                    color = if (k.on) Color(LevelTag.fg(lvl, C.dark)) else C.Soft, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(if (k.on) Color(LevelTag.bg(lvl, C.dark)).copy(alpha = 0.92f) else C.Card).padding(horizontal = 5.dp, vertical = 2.dp))
+                    color = C.Soft, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(if (live) C.Well else C.Card.copy(alpha = if (C.dark) 0.5f else 0.9f)).padding(horizontal = 5.dp, vertical = 2.dp))
             }
         }
     }
@@ -754,8 +729,8 @@ private fun CField(value: String, hint: String, max: Int = 30, big: Boolean = fa
 
 @Composable
 private fun WChip(t: String, on: Boolean, onClick: () -> Unit) {
-    Text(t, fontSize = 12.sp, color = if (on) C.OnClay else C.Ink, maxLines = 1,
-        modifier = Modifier.padding(top = 6.dp, end = 6.dp).clip(RoundedCornerShape(10.dp)).background(if (on) C.Clay else C.Sand).clickable { onClick() }
+    Text(t, fontSize = 12.sp, color = if (on) C.Cream else C.Ink, maxLines = 1,
+        modifier = Modifier.padding(top = 6.dp, end = 6.dp).clip(RoundedCornerShape(10.dp)).background(if (on) C.Ink else C.Sand).clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 6.dp))
 }
 
@@ -780,10 +755,10 @@ fun CourseSheet(start: Slot, isNew: Boolean = start.name.isEmpty(), onSave: (Slo
     GlassSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(horizontal = 22.dp).padding(bottom = 20.dp).navigationBarsPadding().imePadding().verticalScroll(rememberScrollState())) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (isNew) tr("添加课程") else tr("编辑课程"), fontSize = 21.sp, fontFamily = Serif, fontWeight = FontWeight.Bold, color = C.Ink, modifier = Modifier.weight(1f))
+                Text(if (isNew) tr("添加课程") else tr("编辑课程"), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = C.Ink, modifier = Modifier.weight(1f))
                 val ok = s.name.isNotBlank() && s.days.isNotEmpty() && s.from != s.to
-                Text(tr("保存"), fontSize = 15.sp, color = if (ok) C.OnClay else C.Faint, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(if (ok) C.Clay else C.Sand).clickable(enabled = ok) {
+                Text(tr("保存"), fontSize = 15.sp, color = if (ok) C.Cream else C.Faint, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(CircleShape).background(if (ok) C.Ink else C.Sand).clickable(enabled = ok) {
                         onSave(s.copy(name = s.name.trim(), room = s.room.trim(), teacher = s.teacher.trim()))
                     }.padding(horizontal = 18.dp, vertical = 8.dp))
             }
@@ -797,8 +772,8 @@ fun CourseSheet(start: Slot, isNew: Boolean = start.name.isEmpty(), onSave: (Slo
             Row(Modifier.padding(top = 8.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (x in 1..7) {
                     val on = x in s.days
-                    Box(Modifier.weight(1f).height(36.dp).clip(RoundedCornerShape(10.dp)).background(if (on) C.Clay else C.Sand).clickable { s = s.copy(days = setOf(x)) },
-                        contentAlignment = Alignment.Center) { Text(dayShort(x), fontSize = 13.sp, color = if (on) C.OnClay else C.Soft, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal) }
+                    Box(Modifier.weight(1f).height(36.dp).clip(RoundedCornerShape(10.dp)).background(if (on) C.Ink else C.Sand).clickable { s = s.copy(days = setOf(x)) },
+                        contentAlignment = Alignment.Center) { Text(dayShort(x), fontSize = 13.sp, color = if (on) C.Cream else C.Soft, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal) }
                 }
             }
 
@@ -828,9 +803,9 @@ fun CourseSheet(start: Slot, isNew: Boolean = start.name.isEmpty(), onSave: (Slo
             FlowRowLite {
                 for (w in 1..total) {
                     val on = w in shown
-                    Box(Modifier.padding(top = 6.dp, end = 6.dp).size(36.dp).clip(CircleShape).background(if (on) C.Clay else C.Sand)
+                    Box(Modifier.padding(top = 6.dp, end = 6.dp).size(36.dp).clip(CircleShape).background(if (on) C.Ink else C.Sand)
                         .clickable { setW(if (on) shown - w else shown + w) }, contentAlignment = Alignment.Center) {
-                        Text("$w", fontSize = 12.sp, color = if (on) C.OnClay else C.Soft)
+                        Text("$w", fontSize = 12.sp, color = if (on) C.Cream else C.Soft)
                     }
                 }
             }
@@ -840,18 +815,6 @@ fun CourseSheet(start: Slot, isNew: Boolean = start.name.isEmpty(), onSave: (Slo
             Segments(Slot.LEVELS, s.level) { s = s.copy(level = it) }
             Text(tr("只是给自己看的标签，显示在课块和小部件上"), fontSize = 12.sp, color = C.Faint, modifier = Modifier.padding(top = 6.dp))
 
-            Label(tr("颜色"))
-            FlowRowLite {
-                Box(Modifier.padding(top = 8.dp, end = 8.dp).size(30.dp).clip(CircleShape).background(C.Sand)
-                    .border(2.dp, if (s.color < 0) C.Ink else Color.Transparent, CircleShape).clickable { s = s.copy(color = -1) }, contentAlignment = Alignment.Center) {
-                    Text(tr("自动"), fontSize = 9.sp, color = C.Soft, maxLines = 1)
-                }
-                COURSE_COLORS.forEachIndexed { i, pair ->
-                    val (bg, fg) = courseTone(pair, C.dark, C.Card)
-                    Box(Modifier.padding(top = 8.dp, end = 8.dp).size(30.dp).clip(CircleShape).background(bg)
-                        .border(2.dp, if (s.color == i) fg else Color.Transparent, CircleShape).clickable { s = s.copy(color = i) })
-                }
-            }
             Spacer(Modifier.height(10.dp))
             if (!isNew) Text(if (askDel) tr("再点一次确认删除") else tr("删除这节课"), fontSize = 14.sp, color = if (askDel) C.ClayDeep else C.Soft, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.Sand.copy(alpha = 0.6f))
@@ -905,7 +868,7 @@ fun TermSheet(openPicker: Boolean = false, onChange: () -> Unit, onClose: () -> 
     fun reload() { term = Term.termStart(c); week = Term.weekNow(c); onChange() }
     GlassSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(horizontal = 22.dp).padding(bottom = 24.dp).navigationBarsPadding().verticalScroll(rememberScrollState())) {
-            Text(tr("学期与显示"), fontSize = 21.sp, fontFamily = Serif, fontWeight = FontWeight.Bold, color = C.Ink)
+            Text(tr("学期与显示"), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = C.Ink)
             Row(Modifier.padding(top = 16.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(C.Sand).clickable { pick = true }.padding(horizontal = 14.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -945,7 +908,7 @@ fun TermSheet(openPicker: Boolean = false, onChange: () -> Unit, onClose: () -> 
 fun SecTimesSheet(onChange: () -> Unit, onClose: () -> Unit) {
     GlassSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 20.dp).navigationBarsPadding().verticalScroll(rememberScrollState())) {
-            Text(tr("每节课时间"), fontSize = 21.sp, fontFamily = Serif, fontWeight = FontWeight.Bold, color = C.Ink, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
+            Text(tr("每节课时间"), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = C.Ink, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
             SecTimesCard(onChange)
         }
     }
@@ -1005,7 +968,7 @@ fun ImportPreview(found: List<JwCourse>, onSave: (Boolean) -> Unit, onClose: () 
     val had = remember { Term.desired(c).count { it.kind == "course" } }
     GlassSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(horizontal = 22.dp).padding(bottom = 20.dp).navigationBarsPadding()) {
-            Text(tr("识别到 {0} 节课", found.size), fontSize = 21.sp, fontFamily = Serif, fontWeight = FontWeight.Bold, color = C.Ink)
+            Text(tr("识别到 {0} 节课", found.size), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = C.Ink)
             Text(tr("{0} 门课程。核对一下，导入后还能在课表里点开修改。", found.map { it.name }.distinct().size), fontSize = 12.sp, color = C.Faint, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
             Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
                 for (k in found.sortedWith(compareBy({ it.day }, { it.start }))) {

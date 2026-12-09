@@ -52,12 +52,12 @@ fun MeScreen(onOpen: (String) -> Unit) {
     val ready = remember(Ai.ver.value) { Ai.ready(c) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
         // 顶部：图标 + 「我的」+ 一句应用名（不放版本号）
-        Row(Modifier.padding(top = 16.dp, start = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            AppIcon(52.dp)
-            Column(Modifier.padding(start = 14.dp)) {
-                Text(tr("我的"), fontSize = 30.sp, fontWeight = FontWeight.Bold, color = C.Ink)
-                Text(tr("知时 AI"), fontSize = 13.sp, color = C.Soft)
+        Row(Modifier.padding(top = 18.dp, start = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(tr("我的"), fontSize = 34.sp, fontWeight = FontWeight.Bold, color = C.Ink, letterSpacing = (-0.5).sp)
+                Text(tr("知时 AI"), fontSize = 13.sp, color = C.Soft, modifier = Modifier.padding(top = 2.dp))
             }
+            AppIcon(44.dp)
         }
 
         MeGroup(tr("课表")) {
@@ -71,8 +71,13 @@ fun MeScreen(onOpen: (String) -> Unit) {
             MeRow(tr("清理已完成"), { Glyph(Icons.Outlined.Delete) }, value = if (doneN > 0) tr("{0} 项", doneN) else tr("没有"), last = true) { if (doneN > 0) askClean = true }
         }
         MeGroup(tr("外观")) {
-            val sk = Skins.skinState.value
-            MeRow(tr("皮肤"), { SkinDot(sk) }, value = tr(sk.name) + " · " + tr(Skins.MODES[Skins.modeState.value.coerceIn(0, 2)])) { onOpen("me_skin") }
+            // 没有皮肤了：只有深浅（跟随系统 / 浅色 / 深色）
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Tile { ModeGlyph() }
+                Text(tr("深浅"), fontSize = 15.sp, color = C.Ink, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 14.dp, end = 12.dp))
+                Box(Modifier.weight(1f)) { Segments(Look.MODES.map { tr(it) }, Look.modeState.value) { Look.setMode(c, it) } }
+            }
+            Box(Modifier.padding(start = 58.dp, end = 14.dp).fillMaxWidth().height(0.6.dp).background(C.Hair))
             MeRow(tr("桌面小部件"), { WidgetGlyph() }, last = true) { onOpen("widget") }
         }
         MeGroup(tr("AI")) {
@@ -97,14 +102,14 @@ fun MeScreen(onOpen: (String) -> Unit) {
         onNo = { askClean = false })
 }
 
-/** 「我的」里的图标色：浅色用皮肤的深主色，深色提亮一点。 */
+/** 「我的」里的图标色：墨色（Native 里琥珀色只留给选中项和「现在」）。 */
 @Composable
-fun meAccent(): Color = if (C.dark) androidx.compose.ui.graphics.lerp(C.Clay, Color.White, 0.45f) else C.ClayDeep
+fun meAccent(): Color = C.Ink
 
 /** 一组：小标题 + 一张卡片。 */
 @Composable
 private fun MeGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = C.Soft, letterSpacing = 1.sp, modifier = Modifier.padding(top = 22.dp, start = 6.dp, bottom = 8.dp))
+    Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = C.Soft, letterSpacing = 0.5.sp, modifier = Modifier.padding(top = 22.dp, start = 6.dp, bottom = 8.dp))
     SoftCard(Modifier.fillMaxWidth(), pad = 4.dp, content = content)
 }
 
@@ -121,22 +126,26 @@ private fun MeRow(t: String, icon: @Composable () -> Unit, value: String? = null
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp).widthIn(max = 170.dp))
             Text("›", fontSize = 20.sp, color = C.Faint, modifier = Modifier.padding(start = 8.dp))
         }
-        if (!last) Box(Modifier.padding(start = 58.dp, end = 14.dp).fillMaxWidth().height(0.6.dp).background(C.Track.copy(alpha = if (C.dark) 0.35f else 0.55f)))
+        if (!last) Box(Modifier.padding(start = 58.dp, end = 14.dp).fillMaxWidth().height(0.6.dp).background(C.Hair))
     }
 }
 
-/** 小图标的底：圆角方块，淡淡染一层皮肤主色。 */
+/** 小图标的底：圆角方块，well 色。 */
 @Composable
 private fun Tile(content: @Composable BoxScope.() -> Unit) {
-    Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(C.Clay.copy(alpha = if (C.dark) 0.22f else 0.13f)), contentAlignment = Alignment.Center, content = content)
+    Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(C.Well), contentAlignment = Alignment.Center, content = content)
+}
+/** 深浅的小图标：半个实心圆。 */
+@Composable private fun ModeGlyph() {
+    val col = meAccent()
+    androidx.compose.foundation.Canvas(Modifier.size(18.dp)) {
+        val w = size.width
+        drawCircle(col, w * 0.40f, style = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.09f))
+        drawArc(col, 90f, 180f, true, androidx.compose.ui.geometry.Offset(w * 0.1f, w * 0.1f), androidx.compose.ui.geometry.Size(w * 0.8f, w * 0.8f))
+    }
 }
 @Composable private fun Glyph(v: androidx.compose.ui.graphics.vector.ImageVector) = Tile { Icon(v, null, tint = meAccent(), modifier = Modifier.size(18.dp)) }
 @Composable private fun TextGlyph(t: String) = Tile { Text(t, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = meAccent(), style = androidx.compose.material3.LocalTextStyle.current.copy(shadow = null)) }
-/** 当前皮肤的小圆缩略图。 */
-@Composable private fun SkinDot(s: Skin) = Box(Modifier.size(32.dp).clip(CircleShape).background(Color((if (C.dark) s.dark else s.light).bg))) {
-    val r = s.thumb(C.dark)
-    if (r != 0) Image(androidx.compose.ui.res.painterResource(r), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-}
 @Composable private fun ClockGlyph() = Tile {
     val col = meAccent()
     androidx.compose.foundation.Canvas(Modifier.size(18.dp)) {
@@ -165,20 +174,6 @@ private fun Tile(content: @Composable BoxScope.() -> Unit) {
         val tail = androidx.compose.ui.graphics.Path().apply { moveTo(w * 0.28f, w * 0.7f); lineTo(w * 0.22f, w * 0.92f); lineTo(w * 0.48f, w * 0.72f) }
         drawPath(tail, col, style = st)
         for (k in 0..2) drawCircle(col, w * 0.055f, androidx.compose.ui.geometry.Offset(w * (0.32f + 0.18f * k), w * 0.41f))
-    }
-}
-
-/** 「我的 → 皮肤」：皮肤（缩略图 + ♡ 收藏）、深浅、皮肤轮换。 */
-@Composable
-fun MeSkinScreen() {
-    val c = LocalContext.current
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
-        Text(tr("界面和桌面小部件一起换"), fontSize = 13.sp, color = C.Soft, modifier = Modifier.padding(top = 12.dp, start = 6.dp, bottom = 10.dp))
-        SoftCard(Modifier.fillMaxWidth(), pad = 14.dp) { SkinPicker() }
-        MeLabel(tr("深浅"))
-        Segments(Skins.MODES.map { tr(it) }, Skins.modeState.value) { Skins.setMode(c, it) }
-        SoftCard(Modifier.fillMaxWidth().padding(top = 18.dp), pad = 14.dp) { SkinRotationSettings() }
-        Spacer(Modifier.height(40.dp))
     }
 }
 
@@ -303,41 +298,6 @@ fun shareBackup(c: android.content.Context): String? = try {
     null
 } catch (x: Exception) { tr("分享失败") }
 
-/** 皮肤选择：每套一个圆形的插画缩略图（深浅色跟当前模式），下面是名字；选中的套一圈主色。下面一行是这套皮肤的一句话。 */
-@Composable
-fun SkinPicker() {
-    val c = LocalContext.current
-    val cur = Skins.skinState.value
-    val dark = C.dark
-    val favs = remember(SkinRotation.ver.value) { SkinRotation.favs(c) }
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        for (s in Skins.ALL) {
-            val on = s.id == cur.id
-            val p = if (dark) s.dark else s.light
-            val ring by animateColorAsState(if (on) Color(p.acc) else Color.Transparent, label = "ring")
-            Column(Modifier.width(52.dp).clip(RoundedCornerShape(16.dp)).clickable { Skins.setSkin(c, s) }.padding(vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(50.dp)) {
-                    Box(Modifier.fillMaxSize().border(2.dp, ring, CircleShape).padding(3.5.dp).clip(CircleShape).background(Color(p.bg))) {
-                        val r = s.thumb(dark)
-                        if (r != 0) Image(androidx.compose.ui.res.painterResource(r), tr(s.name), contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    }
-                    // 收藏：右下角的小爱心，点一下收藏 / 取消（「收藏轮换」只在收藏的皮肤里换）
-                    val fav = s.id in favs
-                    Box(Modifier.align(Alignment.BottomEnd).offset(x = 1.dp, y = 1.dp).size(21.dp).clip(CircleShape)
-                        .background(C.Card.copy(alpha = 0.92f)).clickable { SkinRotation.toggleFav(c, s.id) }, contentAlignment = Alignment.Center) {
-                        Icon(if (fav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (fav) tr("取消收藏") else tr("收藏"),
-                            tint = if (fav) Color(0xFFE0607A) else C.Faint, modifier = Modifier.size(13.dp))
-                    }
-                }
-                Text(tr(s.name), fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, color = if (on) C.Ink else C.Soft,
-                    maxLines = 1, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 5.dp))
-            }
-        }
-    }
-    Text(tr(cur.name) + " · " + tr(cur.poem), fontSize = 13.sp, color = C.Soft, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
-}
-
 /** 小部件页：课表、待办小部件（各 4×2 / 2×2）的样子，和「添加到桌面」。 */
 @Composable
 fun WidgetScreen() {
@@ -362,7 +322,6 @@ fun WidgetScreen() {
         WidgetLook(WidgetStyle.TODO)
         WidgetCard(tr("待办 4×2"), true, canPin, todo = true) { pin(TodoWidget4::class.java) }
         WidgetCard(tr("待办 2×2"), false, canPin, todo = true) { pin(TodoWidget2::class.java) }
-        Note(tr("桌面小部件看不到身后壁纸的像素，做不了真正的折射；这里是按壁纸配色，让玻璃和壁纸更搭。"))
         tip?.let { Note(it) }
         Note(tr("小部件上的「重要 / 普通 / 水课」标签可以在「设置 → 学期与显示」里关掉。"))
         Note(tr("小部件上的时间不走？在系统设置里给知时允许「自启动 / 后台活动」，电池使用选「不限制」：不少安卓手机划掉 App 后会停掉小部件刷新。"))
@@ -378,24 +337,17 @@ private fun WidgetLook(kind: String) {
     val style = remember(sv) { WidgetStyle.get(c, kind) }
     Text(tr("小部件样式"), fontSize = 13.sp, color = C.Soft, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp))
     Segments(WidgetStyle.ALL.map { tr(it.second) }, WidgetStyle.ALL.indexOfFirst { it.first == style }.coerceAtLeast(0)) { i -> WidgetStyle.set(c, WidgetStyle.ALL[i].first, kind) }
-    val tint = remember(sv) { WidgetStyle.tint(c, kind) }
     if (style == WidgetStyle.GLASS) {
-        // 液态玻璃：颜色跟随壁纸 / 皮肤，透明度可调（拖动时预览跟着变，松手才写入并重画桌面上的小部件）
-        Text(tr("玻璃颜色"), fontSize = 13.sp, color = C.Soft, modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 6.dp))
-        Segments(WidgetStyle.TINTS.map { tr(it.second) }, WidgetStyle.TINTS.indexOfFirst { it.first == tint }.coerceAtLeast(0)) { i -> WidgetStyle.setTint(c, WidgetStyle.TINTS[i].first, kind) }
-        if (tint == WidgetStyle.WALL && remember(sv) { WallTint.read(c) } == null)
-            Note(tr("这台手机没有提供壁纸颜色（Android 8.1 以下或动态壁纸），先按皮肤配色。"))
+        // 液态玻璃：透明度可调（拖动时预览跟着变，松手才写入并重画桌面上的小部件）
         val clear = remember(sv) { WidgetStyle.clear(c, kind) }
         var moved by remember { mutableStateOf(0) }
         LaunchedEffect(moved) { if (moved > 0) { kotlinx.coroutines.delay(400); CourseWidgets.safeUpdate(c) } }
-        Column(Modifier.padding(top = 4.dp)) { StepSlider(tr("透明度"), clear, 0..WallTint.MAX, 5, "%") { if (it != clear) { WidgetStyle.setClear(c, it, redraw = false, kind = kind); moved++ } } }
+        Column(Modifier.padding(top = 4.dp)) { StepSlider(tr("透明度"), clear, 0..WidgetGlass.MAX, 5, "%") { if (it != clear) { WidgetStyle.setClear(c, it, redraw = false, kind = kind); moved++ } } }
     }
-    // 深浅：跟随 App / 浅色 / 深色（跟随壁纸的玻璃按壁纸自动选深浅）
-    if (style == WidgetStyle.CLASSIC || tint == WidgetStyle.SKIN) {
-        val mode = remember(sv) { WidgetStyle.mode(c, kind) }
-        Text(tr("深浅"), fontSize = 13.sp, color = C.Soft, modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 6.dp))
-        Segments(listOf(tr("跟随 App"), tr("浅色"), tr("深色")), mode) { WidgetStyle.setMode(c, it, kind) }
-    } else Text(tr("跟随壁纸时，深浅按壁纸自动选"), fontSize = 12.sp, color = C.Faint, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+    // 深浅：跟随 App / 浅色 / 深色
+    val mode = remember(sv) { WidgetStyle.mode(c, kind) }
+    Text(tr("深浅"), fontSize = 13.sp, color = C.Soft, modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 6.dp))
+    Segments(listOf(tr("跟随 App"), tr("浅色"), tr("深色")), mode) { WidgetStyle.setMode(c, it, kind) }
 }
 
 @Composable
@@ -403,45 +355,22 @@ private fun WidgetCard(title: String, wide: Boolean, canPin: Boolean, todo: Bool
     val c = LocalContext.current
     var tick by remember { mutableStateOf(0) }
     Every(30_000) { tick++ }
-    val bmp = remember(tick, Skins.skinState.value, C.dark, WidgetStyle.ver.value, WallTint.ver.value, TodoStore.ver.value) {
+    val bmp = remember(tick, Look.modeState.value, C.dark, WidgetStyle.ver.value, TodoStore.ver.value) {
         try { (if (todo) CourseWidgets.previewTodo(c, wide) else CourseWidgets.preview(c, wide)).asImageBitmap() } catch (x: Exception) { null }
-    }
-    // 跟随壁纸时：预览底下垫一块按壁纸主色做的渐变（App 读不到壁纸本身，只能用它的颜色模拟）
-    val wall = remember(WidgetStyle.ver.value, WallTint.ver.value) {
-        val k = if (todo) WidgetStyle.TODO else WidgetStyle.COURSE
-        if (!WidgetStyle.classic(c, k) && WidgetStyle.followWall(c, k)) WallTint.read(c) else null
     }
     SoftCard(Modifier.fillMaxWidth().padding(top = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = C.Ink, modifier = Modifier.weight(1f))
-            if (canPin) Text(tr("添加到桌面"), fontSize = 13.sp, color = C.OnClay, fontWeight = FontWeight.SemiBold,
+            if (canPin) Text(tr("添加到桌面"), fontSize = 13.sp, color = C.Cream, fontWeight = FontWeight.SemiBold,
                 style = androidx.compose.material3.LocalTextStyle.current.copy(shadow = null),
-                modifier = Modifier.glassButton(CircleShape, tint = C.Clay, fill = C.Clay.copy(alpha = 0.80f), shadow = 0.dp) { onPin() }.padding(horizontal = 14.dp, vertical = 8.dp))
+                modifier = Modifier.glassButton(CircleShape, fill = C.Ink, shadow = 0.dp) { onPin() }.padding(horizontal = 14.dp, vertical = 8.dp))
         }
-        // 小部件本身是透明的玻璃：直接放在插画背景上预览，和放在桌面壁纸上一样
-        val under = if (wall == null) Modifier else Modifier.clip(RoundedCornerShape(20.dp)).background(
-            androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(wall.primary), Color(wall.secondary ?: wall.primary), Color(wall.tertiary ?: wall.secondary ?: wall.primary))))
-        Box(Modifier.fillMaxWidth().padding(top = 14.dp).then(under).padding(if (wall == null) 4.dp else 12.dp), contentAlignment = Alignment.Center) {
+        // 小部件本身是透明的玻璃：垫一块雾色到暖白的渐变当作「壁纸」预览
+        Box(Modifier.fillMaxWidth().padding(top = 14.dp).clip(RoundedCornerShape(20.dp)).background(
+            androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(Look.MIST), C.Cream, C.Glow.copy(alpha = 0.5f)))).padding(12.dp), contentAlignment = Alignment.Center) {
             if (bmp != null) Image(bmp, null, contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxWidth(if (wide) 1f else 0.5f).aspectRatio(if (wide) 320f / 156f else 1f))
         }
     }
 }
 
-/** 皮肤轮换：关闭 / 全部随机 / 收藏轮换，多久换一次（每次打开 / 每天 / 每周）。界面和桌面小部件一起换。 */
-@Composable
-fun SkinRotationSettings() {
-    val c = LocalContext.current
-    val v = SkinRotation.ver.value
-    val mode = remember(v) { SkinRotation.mode(c) }
-    val every = remember(v) { SkinRotation.every(c) }
-    val favN = remember(v) { SkinRotation.favs(c).size }
-    Text(tr("皮肤轮换"), fontSize = 14.sp, color = C.Ink, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 16.dp, start = 4.dp))
-    Text(tr("自动换皮肤，桌面小部件一起换；点缩略图上的 ♡ 收藏"), fontSize = 12.sp, color = C.Faint, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp, start = 4.dp))
-    Segments(listOf(tr("关闭"), tr("全部随机"), tr("收藏轮换")), mode) { SkinRotation.setMode(c, it) }
-    if (mode != SkinRotation.OFF) {
-        Spacer(Modifier.height(8.dp))
-        Segments(listOf(tr("每次打开"), tr("每天"), tr("每周")), every) { SkinRotation.setEvery(c, it) }
-        if (mode == SkinRotation.FAV && favN < 2) Note(tr("先在上面收藏至少两套皮肤（点 ♡），才能在收藏里轮换"), warm = true)
-    }
-}
