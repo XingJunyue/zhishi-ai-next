@@ -98,19 +98,34 @@ class JwWebPage(private val wv: WebView) : JwPage {
         return try { JwPageView.parse(s) } catch (x: Exception) { JwPageView(onMain<String> { it(wv.url ?: "") }.orEmpty(), "", "(the page could not be read)") }
     }
 
+    /** AI 点过来的页面链（点之前的网址）：WebView 的「后退」会跳过没有用户手势时加进来的历史（Chromium 的历史干预），
+     *  AI 用脚本点的链接正好算这种，goBack 可能原地不动或者退过头，所以自己记一份，退不回去就直接打开上一页的网址。 */
+    private val trail = ArrayList<String>()
+    private fun url(): String = onMain<String> { it(wv.url ?: "") }.orEmpty()
+
     override fun click(n: Int): String {
         val before = navs
+        val from = url()
         val r = js(jwAiClick(n)) ?: "error: timeout"
-        if (r.startsWith("ok")) settle(before)
+        if (r.startsWith("ok")) { settle(before); val now = url(); if (from.isNotEmpty() && now != from) trail += from }
         return r.ifEmpty { "error: no result" }
     }
 
     override fun back(): String {
         val before = navs
+        val from = url()
+        val target = trail.lastOrNull()
         val went = onMain<Boolean> { done -> if (wv.canGoBack()) { wv.goBack(); done(true) } else done(false) } ?: false
-        if (!went) return "error: there is no previous page"
-        settle(before)
-        return "ok, went back"
+        if (went) settle(before)
+        var now = url()
+        if (target != null && now != target) {
+            // goBack 没动、退过头或者没有历史：直接打开 AI 点之前的那一页
+            val b2 = navs
+            onMain<Boolean> { done -> wv.loadUrl(target); done(true) }
+            settle(b2); now = url()
+        }
+        if (target != null && now == target) trail.removeAt(trail.size - 1)
+        return if (now != from) "ok, went back" else "error: there is no previous page"
     }
 
     override fun scroll(down: Boolean): String {
