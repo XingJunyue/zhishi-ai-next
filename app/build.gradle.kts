@@ -45,22 +45,17 @@ android {
         // 冒烟测试钩子（TestHooks）：debug 和 qa 打开，release 关
         buildConfigField("boolean", "HOOKS", "false")
     }
+    // 正式签名：仓库里没有任何密钥文件和密码。CI（只在 main）从 Actions secrets 还原：KS_FILE（PKCS12 的 base64）→ 临时文件，
+    // env KS_FILE = 文件路径、KS_PASS = 密码（库和钥匙同一个）、KS_ALIAS = 别名。没有正式密钥时 release 用调试签名（只给预览 / 分支构建用），
+    // 传 -PrequireReleaseKey（main 的 CI）时没有正式密钥就直接失败，绝不发调试签名的正式版。
+    val relKs = System.getenv("KS_FILE")?.let { file(it) }?.takeIf { it.isFile }
+    if (relKs == null && project.hasProperty("requireReleaseKey")) throw GradleException("release signing key missing: set KS_FILE / KS_PASS / KS_ALIAS")
     signingConfigs {
-        // 知时 AI Next（预览仓库 zhishi-ai-next）：仓库里提交了一把只给预览包用的密钥（next-preview.p12，密码 ***REMOVED***），
-        // 这样每次 CI 打的包签名一样，可以覆盖安装。它和知时 AI 的正式密钥无关；有 KS_FILE 时仍用正式密钥。
-        create("next") {
-            storeFile = file("next-preview.p12")
-            storePassword = "***REMOVED***"
-            keyAlias = "next"
-            keyPassword = "***REMOVED***"
-            storeType = "pkcs12"
-        }
-        create("rel") {
-            // 知时 AI 自己的签名密钥（和知时不同）：CI 从 Actions secret 还原，仓库里没有
-            storeFile = file(System.getenv("KS_FILE") ?: "../zhishi-ai.p12")
-            storePassword = System.getenv("KS_PASS") ?: ""
-            keyAlias = "zhishi-ai"
-            keyPassword = System.getenv("KS_PASS") ?: ""
+        if (relKs != null) create("rel") {
+            storeFile = relKs
+            storePassword = System.getenv("KS_PASS") ?: throw GradleException("KS_PASS missing")
+            keyAlias = System.getenv("KS_ALIAS") ?: "zhishi-ai-next"
+            keyPassword = System.getenv("KS_PASS")
             storeType = "pkcs12"
         }
     }
@@ -69,7 +64,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName(if (System.getenv("KS_FILE")?.let { file(it).isFile } == true) "rel" else "next")
+            signingConfig = signingConfigs.getByName(if (relKs != null) "rel" else "debug")
             // Next 预览版：包名加 .next，和知时 AI 正式版同时装（数据、提醒、小部件都分开）
             applicationIdSuffix = ".next"
         }
