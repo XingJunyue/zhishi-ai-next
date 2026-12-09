@@ -24,6 +24,11 @@ jobs:
         run: |
           gradle :app:assembleDebug -PallAbi -Ppreview --no-daemon
           mkdir out; cp app/build/outputs/apk/debug/app-debug.apk out/test-debug.apk
+      - name: Free disk for the emulator
+        run: |
+          rm -rf app/build ~/.gradle/caches || true
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/lib/android/sdk/ndk || true
+          df -h / | tail -1
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
