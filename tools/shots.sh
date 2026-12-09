@@ -19,6 +19,15 @@ tapDesc() {
   local b; b=$(adb shell cat /sdcard/ui.xml | tr '>' '\n' | grep -F "content-desc=\"$1\"" | head -1 | sed -nE 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/p')
   if [ -n "$b" ]; then local x1 y1 x2 y2; read -r x1 y1 x2 y2 <<< "$b"; adb shell input tap $(( (x1+x2)/2 )) $(( (y1+y2)/2 )); else echo "tapDesc: '$1' not found"; fi
 }
+tapText() {
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
+  local b; b=$(adb shell cat /sdcard/ui.xml | tr '>' '\n' | grep -F "text=\"$1" | head -1 | sed -nE 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/p')
+  if [ -n "$b" ]; then local x1 y1 x2 y2; read -r x1 y1 x2 y2 <<< "$b"; adb shell input tap $(( (x1+x2)/2 )) $(( (y1+y2)/2 )); else echo "tapText: '$1' not found"; fi
+}
+onScreen() { adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1; adb shell cat /sdcard/ui.xml | grep -qF "$1"; }
+# 检查失败只记下来（shots 不挡发布），最后打出来
+JWF=0
+check() { if "$@"; then :; else echo "CHECK FAILED: $*" | tee -a shots/checks.txt; JWF=1; fi; }
 aiwait() { for i in $(seq 1 40); do sleep 1; adb logcat -d -s ZhishiTest | grep -q "$1" && return 0; done; echo "timeout waiting for $1"; return 1; }
 
 adb wait-for-device
@@ -32,10 +41,39 @@ adb shell input keyevent KEYCODE_WAKEUP
 
 adb logcat -c
 adb install -r -g out/test-debug.apk || { echo "INSTALL FAILED"; exit 1; }
-hook --ez seed true; sleep 6
+: > shots/checks.txt
+# 新装：先只换成中文（不放示例数据），让新手引导自己弹出来，七页各截一张
 hook --es setlang zh; sleep 10
 for i in $(seq 1 20); do adb shell pidof $P > /dev/null && break; sleep 1; done
+adb shell am start -n $P/$A > /dev/null; sleep 5
+shot 00-onb-1-hello 2
+for n in 2 3 4 5 6 7; do hook --ei tourpage $n; shot "00-onb-$n" 3; done
+adb logcat -d -s ZhishiTest | grep "TOUR page" > shots/onboarding.txt
+check grep -q "TOUR page 7 ready" shots/onboarding.txt
+# 第 2 页「现在导入」：引导收起，导入菜单 +「继续新手引导」
+hook --ei tourpage 2; sleep 2
+tapDesc "现在导入"; shot 00-onb-leave-import 3
+adb shell input keyevent KEYCODE_BACK; sleep 1; shot 00-onb-resume-pill 2
+check onScreen "继续新手引导"
+tapText "继续新手引导"; shot 00-onb-resumed 3
+tapDesc "跳过"; sleep 2
+# 第一次进课表的小提示（空课表）
+shot 00-table-tip-empty 2
+check onScreen "课表小提示"
+tapText "知道了"; sleep 1
+# 英文的新手引导（看文案长度）
+hook --es setlang en; sleep 10
+for i in $(seq 1 20); do adb shell pidof $P > /dev/null && break; sleep 1; done
+hook --es tour first --ei tourpage 1; shot 00-onb-en-1 4
+hook --ei tourpage 3; shot 00-onb-en-3 3
+hook --ei tourpage 4; shot 00-onb-en-4 3
+hook --es setlang zh; sleep 10
+for i in $(seq 1 20); do adb shell pidof $P > /dev/null && break; sleep 1; done
+hook --ez seed true; sleep 4
 hook --ez seed true --ei mode 1; sleep 4
+# 新功能（老用户升级后看到的）
+hook --es tour new; shot 00-whatsnew-1 3
+hook --es tour none; sleep 1
 
 # 日常页面（浅色）
 go table:0; shot 01-table 5
@@ -61,6 +99,9 @@ hook --ez aireset true; sleep 1
 tapDesc "AI 助手"; shot 10-ai-idle-unconfigured 3
 adb shell input keyevent KEYCODE_BACK; sleep 1
 hook --es aifake http://127.0.0.1:8766; sleep 1
+hook --es tipreset ai --ez aisheet true; shot 11-ai-idle-tip 3
+check onScreen "知道了"
+tapText "知道了"; sleep 1
 hook --ez aisheet true; shot 11-ai-idle 3
 adb logcat -c
 hook --ez aireset true --es aisay "周三第5-6节加一门机器学习，顺便提醒我预习"
@@ -81,6 +122,61 @@ hook --ez aisheet true --es asrpartial "周四的物理挪到周五" --ez asrarm
 hook --ez asrstop true; sleep 1
 adb shell input keyevent KEYCODE_BACK; sleep 1
 
+# AI 帮我找课表（本机假教务 tools/fake_jw.py + fake_ai.py 的剧本；不是真学校，也不是真模型）
+#  登录页上直接导入失败 →「AI 帮我找课表」→ 一次性说明 → AI 想点密码框、想输入都被代码拦下 → 要用户自己登录；
+#  用户登录（钩子代表用户自己填）→ 再导入失败 → AI：读页 → 点错 → 返回 → 滚动 → 点「我的课表」→ 读 → 截图 → JSON → 导入预览；再跑一次点「停止」。
+python3 tools/fake_jw.py 8767 2> shots/fake-jw.log &
+FJ=$!
+sleep 1; adb reverse tcp:8767 tcp:8767
+jwwait() { for i in $(seq 1 ${2:-90}); do sleep 1; adb logcat -d -s ZhishiTest | grep -q "$1" && return 0; done; echo "timeout waiting for $1"; return 1; }
+jwdirect() { adb logcat -c; tapText "导入课表"; jwwait "JW fail\|JW parsed" 40 || true; adb logcat -d -s ZhishiTest | grep "JW " >> shots/jwai.txt; }
+hook --es aifake http://127.0.0.1:8766 --ez jwaireset true; sleep 1
+go table:0; sleep 1
+hook --es open table:6 --es jwkind qz --es jwurl http://127.0.0.1:8767/login.html; shot 30-jwai-login 8
+jwdirect; shot 31-jwai-direct-fail 2
+check onScreen "AI 帮我找课表"
+tapDesc "AI 帮我找课表"; shot 32-jwai-consent 2
+check onScreen "同意并开始"
+adb logcat -c
+tapText "同意并开始"
+jwwait "JWAI END" 60; shot 33-jwai-needlogin 2
+adb logcat -d -s ZhishiTest | grep "JWAI" | tee -a shots/jwai.txt > shots/jwai-a.txt
+check grep -q "JWAI STEP 1 read_page" shots/jwai-a.txt
+check grep -q "JWAI STEP 1 click .*refused" shots/jwai-a.txt
+check grep -q "JWAI STEP 1 type_text .*refused" shots/jwai-a.txt
+check grep -q "JWAI END NeedLogin" shots/jwai-a.txt
+check bash -c '! grep -q "home.html" shots/fake-jw.log'
+adb logcat -c
+adb shell am broadcast -n $P/com.zhishi.timetable.TestHookReceiver --ez jwfakelogin true > /dev/null; jwwait "JWAI fakelogin ok" 10; sleep 4
+shot 34-jwai-home 1
+jwdirect
+tapDesc "AI 帮我找课表"; sleep 1
+check bash -c '! (adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1; adb shell cat /sdcard/ui.xml | grep -qF "同意并开始")'
+sleep 8; shot 35-jwai-progress 0
+check onScreen "AI 正在找课表"
+jwwait "JWAI END" 90; sleep 2; shot 36-jwai-preview 1
+adb logcat -d -s ZhishiTest | grep "JWAI" | tee -a shots/jwai.txt > shots/jwai-b.txt
+for want in "STEP 2 click 通知公告" "STEP 4 back" "STEP 5 scroll down" "STEP 7 click 我的课表" "STEP 9 screenshot" "END Found n=6 steps=9"; do
+  check grep -qF "JWAI $want" shots/jwai-b.txt
+done
+check grep -q "kb.html" shots/fake-jw.log
+check onScreen "识别到 6 节课"
+tapText "导入 6 节"; sleep 3; shot 37-jwai-imported 1
+adb logcat -c; hook --ez aistate true; sleep 2
+adb logcat -d -s ZhishiTest | grep "AISTATE" | tail -1 >> shots/jwai.txt
+check grep -q "操作系统@1" shots/jwai.txt
+adb shell input keyevent KEYCODE_BACK; sleep 1
+go table:0; sleep 1
+hook --es open table:6 --es jwkind qz --es jwurl http://127.0.0.1:8767/home.html; sleep 8
+jwdirect
+adb logcat -c; tapDesc "AI 帮我找课表"; sleep 5; shot 38-jwai-running 0; tapText "停止"; sleep 2; shot 39-jwai-stopped 1
+adb logcat -d -s ZhishiTest | grep "JWAI" >> shots/jwai.txt
+check bash -c 'grep -q "JWAI STOP" shots/jwai.txt'
+check onScreen "已停止"
+kill $FJ 2>/dev/null
+adb shell input keyevent KEYCODE_BACK; sleep 1
+go table:0; sleep 1
+
 # 深色
 hook --ei mode 2; sleep 2
 go table:0; shot 20-dark-table 4
@@ -93,6 +189,7 @@ go ai_history; shot 25-dark-history 3
 hook --ei mode 1; sleep 1
 
 kill $FA 2>/dev/null
+echo "checks: $([ $JWF = 0 ] && echo all passed || echo some failed, see shots/checks.txt)"; cat shots/checks.txt
 adb logcat -d -b crash > shots/crash.txt
 if grep -q "$P" shots/crash.txt; then echo "CRASH:"; cat shots/crash.txt; exit 1; fi
 echo "shots done"

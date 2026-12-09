@@ -248,11 +248,21 @@ class TodoTest {
 
     /** 知时 AI Next：新功能指引只有这一版的改版说明；教程里不再提皮肤。 */
     @Test fun whatsNewIsTheNextRedesign() {
-        assertEquals("next1", Tour.WHATS_NEW.first().id)
-        val t = Tour.WHATS_NEW.first().pages.joinToString { it.title + it.body }
+        assertEquals(listOf("jwai", "next1"), Tour.WHATS_NEW.map { it.id })
+        val j = Tour.WHATS_NEW.first().pages.joinToString { it.title + it.body }
+        assertTrue(j.contains("AI 帮我找课表") && j.contains("密码框") && j.contains("重新查看新手引导"))
+        val t = Tour.WHATS_NEW.first { it.id == "next1" }.pages.joinToString { it.title + it.body }
         assertTrue(t.contains("没有皮肤") && t.contains("撤销") && t.contains("高精度识别") && t.contains("166 MB"))
         val all = (Tour.FIRST + Tour.WHATS_NEW.flatMap { it.pages }).joinToString { it.title + it.body }
         assertFalse(all.contains("换皮肤") || all.contains("皮肤轮换") || all.contains("插画皮肤"))
         assertEquals(Tour.WHATS_NEW.size, Tour.WHATS_NEW.map { it.id }.toSet().size)
+    }
+
+    /** 新手引导：七页，顺序固定（是什么 → 导入 → 周次 → AI → 待办日历 → 小部件 → 准备好了），权限不在引导里要。 */
+    @Test fun onboardingPages() {
+        assertEquals(listOf("hello", "import", "term", "ai", "todo", "widget", "ready"), Tour.FIRST.map { it.mark })
+        assertEquals(3, Tour.indexOf("ai")); assertEquals(0, Tour.indexOf("nope"))
+        val all = Tour.FIRST.joinToString { it.title + it.body }
+        assertFalse(all.contains("皮肤"))
     }
 }

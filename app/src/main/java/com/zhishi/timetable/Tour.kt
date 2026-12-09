@@ -1,56 +1,42 @@
 package com.zhishi.timetable
 
 import android.content.Context
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.animation.*
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
-/** 教程的一页：标题、说明，open = 「去看看」打开哪一页（同 Nav.open 的写法，比如 "table:1"）。 */
+/** 引导的一页：mark = 这一页的 id（新手引导）或者一个字（新功能），标题、说明，open = 「去看看」打开哪一页（同 Nav.open 的写法，比如 "table:1"）。 */
 data class TourPage(val mark: String, val title: String, val body: String, val open: String? = null)
 
 /**
- * 应用内教程：
- *  - 首次安装：完整的新手引导（FIRST），可跳过。
- *  - 每次更新：这个版本的新功能（WHATS_NEW），可跳过。记下上次看过的 versionCode 和看过的条目 id。
- *  - 设置里「新手教程」随时重看。
+ * 应用内引导：
+ *  - 首次安装：新手引导（FIRST，7 页，整屏 Native，AI 那页是 Ivory Tide；界面在 Onboarding.kt），可跳过，每页都能直接动手
+ *    （导入、对周次、设 AI 接口、加待办、放小部件）。从引导里跳去做事时引导先收起，页面底部留一颗「继续新手引导」胶囊，
+ *    做完点它回到原来那一页；杀掉进程下次启动也接着那一页（prefs `tour` 的 `page`）。
+ *  - 每次更新：这个版本的新功能（WHATS_NEW），老用户只看这个，不会被拉去走完整引导。
+ *  - 「我的 → 帮助与教程 → 重新查看新手引导」随时重看。
+ *  - 第一次进课表、第一次打开 AI 助手各有一条可关掉的小提示（Tips，Onboarding.kt）。
  *
  * 以后每个版本：在 WHATS_NEW 最前面加一条 Release（id 起一个新的、以后不要改），文案六种语言都补上。
- * 规则见仓库根目录 AGENTS.md。
  */
 object Tour {
     class Release(val id: String, val pages: List<TourPage>)
 
+    /** 新手引导：顺序就是页面顺序；mark 是页面 id（Onboarding.kt 按它画每页的图和按钮）。 */
     val FIRST = listOf(
-        TourPage("知", "欢迎来到知时 AI", "好雨知时节。知时 AI 是知时的 AI 版：一张安静的课表，导入一次，每天打开就知道现在、下一节上什么；再加上一个能帮你动手的 AI 助手。随时可以跳过，之后在「我的」里能重看。"),
-        TourPage("智", "AI 助手", "点底部导航条正中间的 ✦ 打开 AI 助手：用一句话加课、改教室、记待办，也能问「明天有什么课」；轻点中间的主按钮就能说话。改动马上生效，回执里每一项都能单独撤销。", "table:0"),
-        TourPage("导", "从教务导入", "课表右上角点「＋」→「从教务导入」，输入学校名就能填好教务网址和类型，登录后点「导入课表」。也支持日历订阅链接、Excel / CSV、AI 识别截图。", "table:1"),
-        TourPage("期", "开学日期", "导入后在「学期与显示」里确认开学日期——第几周、本周有没有这门课都靠它。", "table:5"),
-        TourPage("课", "点格子加课，点课块修改", "左右滑切换周。课块上可以标出「重要 / 普通 / 水课」，只是提醒自己的标签，不想要可以关掉。", "table:0"),
-        TourPage("办", "待办和日历", "底部「待办」记作业、考试和要交的东西，可以关联某门课、到点提醒；「日历」按月看哪天有课、哪天有待办。", "todo"),
-        TourPage("件", "桌面小部件", "4×2 和 2×2 两种：正在上的课、剩余时间和下一节，一眼就看到。在「我的 → 桌面小部件」里一键添加。", "widget"),
-        TourPage("净", "安静的样子", "暖白的底、墨色的字，只有正在上的课、今天和选中的那一项用一点琥珀色；深色模式在「我的 → 外观」里切换。", "me"),
+        TourPage("hello", "知时 AI", "一张安静的课表：打开就知道现在、下一节上什么；再加一个能帮你动手的 AI 助手。接下来一分钟，把它设成你的样子。"),
+        TourPage("import", "先把课表放进来", "选一种方式导入，导完会先给你看预览，再选「覆盖」或「追加」。"),
+        TourPage("term", "对好第几周", "第几周、这周有没有这门课，都按开学日期算。调到「现在是第几周」就行，节次时间也顺手看一眼。"),
+        TourPage("ai", "说一句，它帮你改", "点底部正中间的 ✦ 打开 AI 助手。加课、改教室、记待办、问「明天有什么课」都行。"),
+        TourPage("todo", "待办和日历", "「待办」记作业、考试和要交的东西：可以关联某门课、设截止时间和提醒，也能置顶、拖动排序。「日历」按月看哪天有课、哪天有待办。"),
+        TourPage("widget", "放到桌面上", "不用打开 App：正在上什么课、还剩几分钟、下一节在哪，桌面上一眼就看到。待办也有自己的小部件。"),
+        TourPage("ready", "准备好了", "下面是现在的样子，没弄完的随时可以回来补。"),
     )
 
     /** 新版本在最前面加。id 一旦发出去就不要改（用来记「看过没有」）。 */
     val WHATS_NEW = listOf(
+        Release("jwai", listOf(
+            TourPage("找", "AI 帮我找课表", "从教务导入没成功、或者没找到课表时，点「AI 帮我找课表」：你自己在网页里登录，AI 帮你点到课表页面、读出课表（需要时截图给看图模型看），再进导入预览选「覆盖」或「追加」。网页内容只发给你在「AI 设置」里填的服务商；AI 不能输入任何东西，也不会碰密码框，最多 10 步，随时可以停止。", "table:1"),
+            TourPage("引", "新手引导重新做了", "七页，每页都能直接动手：导入课表、对好第几周、设 AI 接口、加待办、放小部件。想再看一遍：「我的 → 帮助与教程 → 重新查看新手引导」。", "me_help"),
+        )),
         Release("next1", listOf(
             TourPage("新", "知时 AI Next：全新的样子", "里子没变，样子全换了：没有皮肤了，暖白的底、墨色的字、液态玻璃的面板和浮起来的导航条；课表顶上直接写着正在上什么、还剩几分钟。深色模式在「我的 → 外观」里。", "table:0"),
             TourPage("潮", "新的 AI 助手", "AI 助手换成了象牙纸和衬线字，底部的颜色就是它的状态：沙色在等你、蓝色在听、珊瑚色在想。改完会列出一张回执，每一项都能单独撤销，也能全部撤销。", "table:0"),
@@ -60,6 +46,10 @@ object Tour {
 
     /** 正在显示哪一套："first" / "new" / null。 */
     val show = mutableStateOf<String?>(null)
+    /** 新手引导当前在第几页（从 0 开始）。 */
+    val page = mutableStateOf(0)
+    /** 从引导里跳去做事了：引导收起，底部留「继续新手引导」（值 = 回来时停在哪一页）。 */
+    val resume = mutableStateOf<Int?>(null)
 
     private fun p(c: Context) = c.getSharedPreferences("tour", Context.MODE_PRIVATE)
 
@@ -71,6 +61,9 @@ object Tour {
     /** 升级后要看的新功能：versionCode 比上次看过的大，且还有没看过的条目。 */
     fun pending(lastCode: Int, cur: Int, seen: Set<String>, all: List<Release> = WHATS_NEW): List<Release> =
         if (cur > lastCode) all.filter { it.id !in seen } else emptyList()
+
+    /** 页面 id → 第几页（找不到 = 0）。 */
+    fun indexOf(id: String) = FIRST.indexOfFirst { it.mark == id }.coerceAtLeast(0)
 
     // ---------------- 存储 ----------------
 
@@ -84,10 +77,15 @@ object Tour {
             .putStringSet("seen", if (fresh) WHATS_NEW.map { it.id }.toSet() else emptySet()).apply()
     }
 
-    /** 冒烟测试 / 示例数据：全部当看过，不弹。 */
+    /** 新手引导还没走完（课表页据此不自动弹导入菜单：引导里就有导入）。 */
+    fun firstPending(c: Context) = p(c).getBoolean("firstPending", false)
+
+    /** 冒烟测试 / 示例数据：全部当看过，不弹；小提示也当看过。 */
     fun skipAll(c: Context) {
-        p(c).edit().putInt("code", BuildConfig.VERSION_CODE).putBoolean("firstPending", false)
+        p(c).edit().putInt("code", BuildConfig.VERSION_CODE).putBoolean("firstPending", false).remove("page")
             .putStringSet("seen", WHATS_NEW.map { it.id }.toSet()).apply()
+        resume.value = null
+        Tips.markAll(c)
     }
 
     /** 该弹什么就弹什么（在主界面出现时调用）。 */
@@ -95,10 +93,23 @@ object Tour {
         if (show.value != null) return
         val pr = p(c)
         if (!pr.contains("code")) init(c)
-        if (pr.getBoolean("firstPending", false)) { show.value = "first"; return }
+        if (pr.getBoolean("firstPending", false)) { open(c, pr.getInt("page", 0)); return }
         val seen = pr.getStringSet("seen", emptySet()) ?: emptySet()
         if (pending(pr.getInt("code", 0), BuildConfig.VERSION_CODE, seen).isNotEmpty()) show.value = "new"
         else if (pr.getInt("code", 0) < BuildConfig.VERSION_CODE) pr.edit().putInt("code", BuildConfig.VERSION_CODE).apply()
+    }
+
+    /** 打开新手引导（从第 at 页开始）。 */
+    fun open(c: Context, at: Int = 0) {
+        page.value = at.coerceIn(0, FIRST.size - 1); resume.value = null; show.value = "first"
+    }
+
+    /** 从引导里跳去做事：引导收起，记下回来时停在哪一页，再打开那个页面。 */
+    fun leaveFor(c: Context, at: Int, open: String?) {
+        val k = at.coerceIn(0, FIRST.size - 1)
+        p(c).edit().putBoolean("firstPending", true).putInt("page", k).apply()
+        resume.value = k; show.value = null
+        if (open != null) Nav.open.value = open
     }
 
     fun pages(c: Context, which: String): List<TourPage> = when (which) {
@@ -113,71 +124,8 @@ object Tour {
     /** 看完或跳过：都算看过。 */
     fun done(c: Context, which: String) {
         val e = p(c).edit().putInt("code", BuildConfig.VERSION_CODE)
-        if (which == "first") e.putBoolean("firstPending", false)
+        if (which == "first") { e.putBoolean("firstPending", false).remove("page"); resume.value = null; page.value = 0 }
         e.putStringSet("seen", WHATS_NEW.map { it.id }.toSet()).apply()
         show.value = null
-    }
-}
-
-/** 盖在主界面上的教程卡片：翻页时内容左右滑动，指示点跟着伸缩。 */
-@Composable
-fun TourHost() {
-    val which = Tour.show.value
-    val c = LocalContext.current
-    AnimatedVisibility(which != null, enter = fadeIn(tween(220)), exit = fadeOut(tween(180))) {
-        val w = which ?: return@AnimatedVisibility
-        val pages = remember(w) { Tour.pages(c, w) }
-        if (pages.isEmpty()) { LaunchedEffect(w) { Tour.done(c, w) }; return@AnimatedVisibility }
-        var i by remember(w) { mutableStateOf(0) }
-        BackHandler { if (i > 0) i-- else Tour.done(c, w) }
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).clickable(enabled = true, onClick = {}), contentAlignment = Alignment.Center) {
-            Column(Modifier.padding(22.dp).widthIn(max = 420.dp).fillMaxWidth().liquidGlass(RoundedCornerShape(32.dp), Glass.THICK, shadow = 18.dp)) {
-                // 顶部的雨色渐变，放大号的字
-                Box(Modifier.fillMaxWidth().height(150.dp).background(Brush.verticalGradient(listOf(C.ClayPale.copy(alpha = 0.7f), Color.Transparent)))) {
-                    Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 10.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (w == "new") tr("这个版本的新功能") else tr("新手教程"), fontSize = 12.sp, color = C.Soft, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
-                        Text(tr("跳过"), fontSize = 13.sp, color = C.Soft, modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { Tour.done(c, w) }.padding(horizontal = 12.dp, vertical = 8.dp))
-                    }
-                    AnimatedContent(i, transitionSpec = {
-                        val dir = if (targetState > initialState) 1 else -1
-                        (slideInHorizontally(tween(300)) { it / 3 * dir } + fadeIn(tween(300))) togetherWith (slideOutHorizontally(tween(240)) { -it / 3 * dir } + fadeOut(tween(200)))
-                    }, modifier = Modifier.align(Alignment.Center).padding(top = 18.dp), label = "mark") { k ->
-                        val pg = pages[k.coerceIn(0, pages.size - 1)]
-                        // 第一页（欢迎）用应用图标，其余页是主色圆里一个字（非中日韩界面也用图标）
-                        if (k == 0 || !Tr.cjk) AppIcon(78.dp)
-                        else Box(Modifier.size(78.dp).clip(CircleShape).background(C.Clay), contentAlignment = Alignment.Center) {
-                            Text(pg.mark, fontSize = 34.sp, fontWeight = FontWeight.Bold, color = C.OnClay)
-                        }
-                    }
-                }
-                AnimatedContent(i, transitionSpec = {
-                    val dir = if (targetState > initialState) 1 else -1
-                    (slideInHorizontally(tween(300)) { it / 4 * dir } + fadeIn(tween(300))) togetherWith (slideOutHorizontally(tween(240)) { -it / 4 * dir } + fadeOut(tween(200)))
-                }, label = "page") { k ->
-                    val pg = pages[k.coerceIn(0, pages.size - 1)]
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-                        Text(tr(pg.title), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = C.Ink, letterSpacing = 0.5.sp)
-                        Text(tr(pg.body), fontSize = 14.sp, color = C.Soft, lineHeight = 22.sp, modifier = Modifier.padding(top = 10.dp).heightIn(min = 88.dp))
-                        pg.open?.let { o ->
-                            Text(tr("去看看 ›"), fontSize = 13.sp, color = C.ClayDeep, fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(top = 6.dp).clip(RoundedCornerShape(10.dp)).clickable { Tour.done(c, w); Nav.open.value = o }.padding(vertical = 6.dp, horizontal = 2.dp))
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 18.dp, top = 14.dp, bottom = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        pages.indices.forEach { k ->
-                            val wd by animateDpAsState(if (k == i) 20.dp else 7.dp, label = "dot")
-                            Box(Modifier.size(wd, 7.dp).clip(CircleShape).background(if (k == i) C.Clay else C.Track))
-                        }
-                    }
-                    if (i > 0) Text(tr("上一步"), fontSize = 14.sp, color = C.Soft, modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { i-- }.padding(horizontal = 12.dp, vertical = 10.dp))
-                    val last = i == pages.size - 1
-                    Text(if (last) tr("开始使用") else tr("下一步"), fontSize = 14.sp, color = C.OnClay, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
-                        style = androidx.compose.material3.LocalTextStyle.current.copy(shadow = null),
-                        modifier = Modifier.glassButton(CircleShape, tint = C.Clay, fill = C.Clay.copy(alpha = 0.88f), shadow = 0.dp) { if (last) Tour.done(c, w) else i++ }.padding(horizontal = 20.dp, vertical = 11.dp))
-                }
-            }
-        }
     }
 }

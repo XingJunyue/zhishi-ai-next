@@ -373,6 +373,7 @@ fun AiScreen(edge: Boolean, onBack: (() -> Unit)?, onClose: () -> Unit) {
                 if (AiChat.busy.value != null) item { ThinkingLine(AiChat.busy.value ?: "") }
                 if (Voice.active) item { LiveSpeech() }
             }
+            AiTip()
             AiChat.toast.value?.let { t -> ToastLine(t) }
             AiChat.replyTo.value?.let { r -> AiChat.quoteOf(r)?.let { q -> ReplyBar(q) { AiChat.replyTo.value = null } } }
             TypeLine(input, ready) { input = it }

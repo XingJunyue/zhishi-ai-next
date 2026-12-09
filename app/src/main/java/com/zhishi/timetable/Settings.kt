@@ -277,10 +277,11 @@ fun MeLangScreen() {
 /** 「我的 → 帮助与教程」。 */
 @Composable
 fun MeHelpScreen() {
+    val c = LocalContext.current
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
         Spacer(Modifier.height(12.dp))
         SoftCard(Modifier.fillMaxWidth(), pad = 4.dp) {
-            MeRow(tr("新手教程"), { TextGlyph("知") }, value = tr("再看一遍主要功能")) { Tour.show.value = "first" }
+            MeRow(tr("重新查看新手引导"), { TextGlyph("知") }, value = tr("七页，每页都能直接动手")) { Tour.open(c, 0) }
             MeRow(tr("这个版本的新功能"), { Glyph(Icons.Outlined.Star) }, last = true) { Tour.show.value = "new" }
         }
         Spacer(Modifier.height(40.dp))

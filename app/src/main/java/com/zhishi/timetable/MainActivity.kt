@@ -164,6 +164,9 @@ fun App() {
         // 智能体（MCP）同步下来的改动：底部提示「智能体改了 N 处 · 撤销」
         if (!AiChat.open.value && Nav.fullScreen.value == 0)
             AgentBanner(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (sub) 16.dp else 92.dp))
+        // 第一次进课表：一张可关掉的小提示（点空格子加课、点 / 长按课块、左右滑切换周）
+        if (screen == "table" && !AiChat.open.value && Nav.fullScreen.value == 0)
+            TableTip(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 92.dp))
         // AI 助手：从导航条的 ✦ 打开的半屏面板；整屏流程（教务导入等）打开时不显示
         if (Nav.fullScreen.value == 0) AiSheetHost()
         // 自定义撤回列表（AI 的一批 / 智能体的一批，哪里打开都在最上面）

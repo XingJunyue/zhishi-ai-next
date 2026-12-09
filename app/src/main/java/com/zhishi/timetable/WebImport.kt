@@ -35,6 +35,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.border
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -239,6 +242,12 @@ private fun JwWeb(kind: String, start: String, onBack: () -> Unit, onParsed: (Li
     var loading by remember { mutableStateOf(false) }   // onPageStarted 到 onPageFinished 之间（跳转、WebVPN 重定向中）
     var campuses by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
     var wv by remember { mutableStateOf<WebView?>(null) }
+    // AI 帮我找课表：正在跑的那一次（null = 没在跑）、跑完的提示、两个对话框
+    var webPage by remember { mutableStateOf<JwWebPage?>(null) }
+    var ai by remember { mutableStateOf<JwAiRun?>(null) }
+    var aiMsg by remember { mutableStateOf<JwAiNote?>(null) }
+    var askConsent by remember { mutableStateOf(false) }
+    var askSetup by remember { mutableStateOf(false) }
     // 电脑版网页：有的统一认证 / 二次认证页面在手机版模板下显示不出来，换成电脑浏览器的标识再加载
     var desktop by remember { mutableStateOf(prefs(c).getBoolean("desktop", false)) }
     val kname = if (kind == "neu") tr("东北大学") else Jw.KINDS.firstOrNull { it.id == kind }?.name?.let { tr(it) } ?: kind
@@ -267,7 +276,7 @@ private fun JwWeb(kind: String, start: String, onBack: () -> Unit, onParsed: (Li
     fun grab(arg: String?) {
         val w = wv ?: return
         if (busy) return                                   // 连点只算一次
-        lastArg = arg; err = null; busy = true; stepNow = "start"
+        lastArg = arg; err = null; aiMsg = null; busy = true; stepNow = "start"
         val t = ++tok
         if (loading && progress < 100) { pending = true; stepNow = "page" }   // 等页面加载完（onPageFinished 里接着导）
         else w.evaluateJavascript(jwScript(jsKind, arg, t), null)
@@ -275,6 +284,31 @@ private fun JwWeb(kind: String, start: String, onBack: () -> Unit, onParsed: (Li
         scope.launch {
             kotlinx.coroutines.delay(90_000)
             if (busy && tok == t) { tok++; fail("timeout", "timeout", null) }
+        }
+    }
+    fun startAi() {
+        if (ai != null) return
+        if (!Ai.ready(c)) { askSetup = true; return }
+        if (!JwAiConsent.ok(c)) { askConsent = true; return }
+        val page = webPage ?: return
+        err = null; aiMsg = null; busy = false; pending = false; tok++
+        val run = JwAiRun(); ai = run
+        jwAiLog("START url=${hostOf(addr)}")
+        val client = Ai.client(c); val per = AiVision.periods(c); val total = Term.totalWeeks(c); val lang = Tr.lang
+        scope.launch {
+            val out = withContext(Dispatchers.IO) {
+                JwAgent(client, page, per, total, lang = lang).run({ st ->
+                    Handler(Looper.getMainLooper()).post { if (ai === run) { run.steps.add(st); jwAiLog("STEP ${st.n} ${st.tool} ${st.label}${if (st.refused) " refused" else ""}") } }
+                }, { run.stop.get() })
+            }
+            if (ai === run) {
+                ai = null
+                jwAiLog("END ${out.javaClass.simpleName}" + if (out is JwAgent.Outcome.Found) " n=${out.courses.size} steps=${out.steps}" else "")
+                when (out) {
+                    is JwAgent.Outcome.Found -> { CookieManager.getInstance().flush(); onParsed(out.courses) }
+                    else -> aiMsg = JwAiNote.of(out)
+                }
+            }
         }
     }
     val handle: (String) -> Unit = handle@{ s ->
@@ -336,9 +370,9 @@ private fun JwWeb(kind: String, start: String, onBack: () -> Unit, onParsed: (Li
                     setupJwWebView(this, desktop)
                     addJavascriptInterface(Bridge({ onResult.value(it) }, { t, st -> if (t == tok) stepNow = st }), "ZhishiJw")
                     webViewClient = object : WebViewClient() {
-                        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) { addr = url; loading = true }
+                        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) { addr = url; loading = true; webPage?.started() }
                         override fun onPageFinished(view: WebView, url: String) {
-                            addr = url; loading = false; CookieManager.getInstance().flush()
+                            addr = url; loading = false; webPage?.finished(); CookieManager.getInstance().flush()
                             if (pending && busy) { pending = false; view.evaluateJavascript(jwScript(jsKind, lastArg, tok), null) }
                             if (TimetableTest.autoImport) { TimetableTest.autoImport = false; grab(null) }
                         }
@@ -346,6 +380,8 @@ private fun JwWeb(kind: String, start: String, onBack: () -> Unit, onParsed: (Li
                     }
                     webChromeClient = JwChrome(ctx, this) { progress = it }
                     wv = this
+                    webPage = JwWebPage(this)
+                    if (BuildConfig.HOOKS) TimetableTest.jwWeb = java.lang.ref.WeakReference(this)
                     if (start.isNotBlank()) loadUrl(start)
                 }
             }, onRelease = { it.stopLoading(); it.destroy() }, modifier = Modifier.fillMaxSize())
@@ -356,35 +392,45 @@ private fun JwWeb(kind: String, start: String, onBack: () -> Unit, onParsed: (Li
             // 底部：提示 + 导入按钮
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(14.dp).navigationBarsPadding()) {
                 err?.let { e ->
-                    Column(Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(20.dp), Glass.THICK, shadow = 6.dp).padding(14.dp)) {
-                        Text(e.msg, fontSize = 12.sp, color = C.ClayDeep, lineHeight = 17.sp)
+                    Column(Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(24.dp), Glass.THICK, shadow = 8.dp).padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.Top) {
+                            Text(e.msg, fontSize = 13.sp, color = C.Ink, lineHeight = 19.sp, modifier = Modifier.weight(1f))
+                            JwCloseGlyph { err = null }
+                        }
+                        // 直接导入不行：让用户自己的 AI 帮忙找课表页面（JwAgent）。Native：墨色实心胶囊是这张卡片唯一的主按钮
+                        JwAiEntryButton(Modifier.padding(top = 12.dp)) { startAi() }
                         Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("重试"), fontSize = 12.sp, color = C.OnClay, fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(C.Clay).clickable { grab(lastArg) }.padding(horizontal = 12.dp, vertical = 6.dp))
-                            Text(tr("复制诊断信息"), fontSize = 12.sp, color = C.Ink,
-                                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(C.Sand).clickable {
-                                    val cm = c.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                    cm.setPrimaryClip(android.content.ClipData.newPlainText("zhishi-jw", e.diag))
-                                    android.widget.Toast.makeText(c, tr("已复制，可以发给开发者"), android.widget.Toast.LENGTH_SHORT).show()
-                                }.padding(horizontal = 12.dp, vertical = 6.dp))
-                            Spacer(Modifier.weight(1f))
-                            Text("×", fontSize = 16.sp, color = C.Faint, modifier = Modifier.clip(CircleShape).clickable { err = null }.padding(horizontal = 8.dp))
+                            JwPill(tr("重试")) { grab(lastArg) }
+                            JwPill(tr("复制诊断信息")) {
+                                val cm = c.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("zhishi-jw", e.diag))
+                                android.widget.Toast.makeText(c, tr("已复制，可以发给开发者"), android.widget.Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                 }
-                Row(Modifier.fillMaxWidth().liquidGlass(CircleShape, Glass.THICK, shadow = 10.dp).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                aiMsg?.let { m ->
+                    JwAiResultCard(m, onAgain = { startAi() }, onClose = { aiMsg = null })
+                    Spacer(Modifier.height(8.dp))
+                }
+                val run = ai
+                if (run != null) JwAiProgress(run) { run.stop.set(true); ai = null; aiMsg = JwAiNote.of(JwAgent.Outcome.Stopped); jwAiLog("STOP") }
+                else Row(Modifier.fillMaxWidth().liquidGlass(CircleShape, Glass.THICK, shadow = 10.dp).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(if (busy) (if (pending) tr("页面还在加载，加载完自动导入…") else tr("正在{0}…", tr(JwOutcome.stepLabel(stepNow)))) else if (kind in setOf("generic", "cf", "nr", "umooc")) tr("登录后打开课表页面，再点导入") else tr("登录后直接点导入，不用打开课表页面"), fontSize = 12.sp, color = C.Soft, lineHeight = 16.sp, modifier = Modifier.weight(1f),
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Box(Modifier.glassButton(CircleShape, tint = C.Clay, fill = if (busy) C.Track.copy(alpha = 0.7f) else C.Clay.copy(alpha = 0.9f), shadow = 0.dp, enabled = !busy) { grab(null) }.padding(horizontal = 20.dp, vertical = 12.dp)) {
-                        if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = C.Clay, strokeWidth = 2.dp)
-                        else Text(tr("导入课表"), fontSize = 15.sp, color = C.OnClay, fontWeight = FontWeight.Bold, style = LocalTextStyle.current.copy(shadow = null))
+                    Box(Modifier.glassButton(CircleShape, fill = if (busy) C.Well else C.Ink, shadow = 0.dp, enabled = !busy) { grab(null) }.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                        if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = C.Ink, strokeWidth = 2.dp)
+                        else Text(tr("导入课表"), fontSize = 15.sp, color = C.Cream, fontWeight = FontWeight.SemiBold, style = LocalTextStyle.current.copy(shadow = null))
                     }
                 }
             }
         }
     }
+    if (askConsent) JwAiConsentDialog(hostOf(Ai.settings(c).base), onYes = { askConsent = false; JwAiConsent.accept(c); jwAiLog("CONSENT ok"); startAi() }, onNo = { askConsent = false })
+    if (askSetup) JwAiDialog(tr("还没设置 AI"), tr("先在「我的 → AI 设置」里填好你自己的接口，再回来用「AI 帮我找课表」。"), tr("去设置"),
+        onYes = { askSetup = false; Nav.open.value = "ai_settings" }, onNo = { askSetup = false })
     if (pickKind) AlertDialog(onDismissRequest = { pickKind = false }, containerColor = Color.Transparent, tonalElevation = 0.dp, shape = DialogShape, modifier = dialogGlass(),
         title = { Text(tr("换教务类型"), color = C.Ink) },
         text = {
@@ -410,3 +456,173 @@ private fun JwWeb(kind: String, start: String, onBack: () -> Unit, onParsed: (Li
     }
 }
 
+
+/** 一次 AI 找课表：进度（每一步）和停止标记。 */
+class JwAiRun {
+    val steps = mutableStateListOf<JwAgent.Step>()
+    val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+}
+
+private fun jwAiLog(s: String) { if (BuildConfig.HOOKS) android.util.Log.i("ZhishiTest", "JWAI $s") }
+
+/** 跑完以后的结果提示（找到了 → 直接进导入预览，不显示这张卡片）。 */
+class JwAiNote(val kind: String, val title: String, val body: String, val detail: String = "") {
+    companion object {
+        fun of(o: JwAgent.Outcome): JwAiNote = when (o) {
+            is JwAgent.Outcome.Found -> JwAiNote("Found", tr("找到了 {0} 节课", o.courses.size), "")
+            is JwAgent.Outcome.NeedLogin -> JwAiNote("NeedLogin", tr("需要你先登录"), tr("AI 看到的还是登录页：请先在网页里登录（二次认证也要做完），再让 AI 找。"), o.message.take(120))
+            is JwAgent.Outcome.NotFound -> JwAiNote("NotFound", tr("没找到课表"), tr("AI 没找到课表。可以自己在网页里打开课表页面，再让 AI 读一次。"), if (o.reason != "empty") o.reason.take(160) else "")
+            is JwAgent.Outcome.StepLimit -> JwAiNote("StepLimit", tr("步数用完了"), tr("AI 走了 {0} 步还没找到课表。可以自己先打开课表页面，再让 AI 读一次。", JwAgent.MAX_STEPS))
+            is JwAgent.Outcome.Stopped -> JwAiNote("Stopped", tr("已停止"), tr("已停止，网页还在原来的地方。"))
+            is JwAgent.Outcome.Failed -> JwAiNote("Failed", tr("出错了"), aiErrorText(o.error))
+        }
+    }
+}
+
+internal fun jwAiOutcomeText(o: JwAgent.Outcome): String = JwAiNote.of(o).let { n -> listOf(n.body, n.detail).filter { it.isNotBlank() }.joinToString("\n") }
+
+/** 进度里一步做了什么。 */
+internal fun jwAiStepText(s: JwAgent.Step): String = when {
+    s.refused && s.tool == "click" -> tr("AI 想点输入框或密码框")
+    s.refused -> tr("AI 想用不允许的工具（{0}）", s.tool.take(24))
+    s.tool == "read_page" -> tr("读取页面")
+    s.tool == "click" -> tr("点击「{0}」", s.label)
+    s.tool == "back" -> tr("返回上一页")
+    s.tool == "scroll" -> if (s.label == "up") tr("向上滚动") else tr("向下滚动")
+    s.tool == "screenshot" -> tr("截图给看图模型看")
+    s.tool == "submit_timetable" -> tr("整理出 {0} 节课", s.label)
+    else -> s.tool
+}
+
+/** 卡片右上角的 ✕。 */
+@Composable
+private fun JwCloseGlyph(onClick: () -> Unit) {
+    Box(Modifier.size(28.dp).clip(CircleShape).clickable { onClick() }, contentAlignment = Alignment.Center) {
+        Text("✕", fontSize = 12.sp, color = C.Faint)
+    }
+}
+
+/** Native 的小号次要按钮：well 底墨色字胶囊。 */
+@Composable
+private fun JwPill(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(modifier.height(34.dp).glassButton(CircleShape, fill = C.Well, shadow = 0.dp) { onClick() }.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+        Text(text, fontSize = 13.sp, color = C.Ink, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+/** 入口「✦ AI 帮我找课表」：墨色实心胶囊（和 PrimaryButton 同一种），✦ 用 ✦ 按钮的暖光色。 */
+@Composable
+private fun JwAiEntryButton(modifier: Modifier = Modifier, text: String = tr("AI 帮我找课表"), onClick: () -> Unit) {
+    Row(modifier.fillMaxWidth().height(46.dp).semantics { contentDescription = text }
+        .glassButton(CircleShape, fill = C.Ink, shadow = 4.dp, lens = LensSpec(band = 16.dp, strength = 0.5f)) { onClick() },
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        SparkleIcon(C.Glow, filled = true, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(text, fontSize = 15.sp, color = C.Cream, fontWeight = FontWeight.SemiBold, style = LocalTextStyle.current.copy(shadow = null))
+    }
+}
+
+/** 结果卡片：需要登录 / 没找到 / 步数用完 / 已停止 / 出错。 */
+@Composable
+private fun JwAiResultCard(n: JwAiNote, onAgain: () -> Unit, onClose: () -> Unit) {
+    Column(Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(24.dp), Glass.THICK, shadow = 8.dp).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SparkleIcon(C.Soft, filled = false, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(n.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = C.Ink, modifier = Modifier.weight(1f))
+            JwCloseGlyph(onClose)
+        }
+        Text(n.body, fontSize = 13.sp, color = C.Soft, lineHeight = 19.sp, modifier = Modifier.padding(top = 4.dp))
+        if (n.detail.isNotBlank()) Text("“" + n.detail + "”", fontSize = 12.sp, color = C.Faint, lineHeight = 17.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.Well).padding(horizontal = 12.dp, vertical = 8.dp))
+        if (n.kind == "Failed") Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            JwPill(tr("让 AI 再找一次"), onClick = onAgain)
+            JwPill(tr("AI 设置")) { Nav.open.value = "ai_settings" }
+        } else JwAiEntryButton(Modifier.padding(top = 12.dp), tr("让 AI 再找一次"), onAgain)
+    }
+}
+
+/** AI 正在找：第 n / 10 步、细进度条、最近几步（第几步 · 做了什么 · 被拦下的标出来）、停止。 */
+@Composable
+private fun JwAiProgress(run: JwAiRun, onStop: () -> Unit) {
+    val last = run.steps.lastOrNull()
+    val n = last?.n ?: 0
+    Column(Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(24.dp), Glass.THICK, shadow = 10.dp).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(16.dp), color = C.Ink, strokeWidth = 2.dp, trackColor = C.Hair)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(tr("AI 正在找课表"), fontSize = 15.sp, color = C.Ink, fontWeight = FontWeight.SemiBold)
+                Text(tr("第 {0} / {1} 步", n, JwAgent.MAX_STEPS), fontSize = 12.sp, color = C.Faint)
+            }
+            Box(Modifier.height(36.dp).glassButton(CircleShape, fill = C.Well, shadow = 0.dp) { onStop() }.padding(horizontal = 18.dp),
+                contentAlignment = Alignment.Center) {
+                Text(tr("停止"), fontSize = 14.sp, color = C.Ink, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        // 细进度条：hairline 底、墨色进度
+        Box(Modifier.padding(top = 12.dp).fillMaxWidth().height(3.dp).clip(CircleShape).background(C.Hair)) {
+            Box(Modifier.fillMaxWidth((n.coerceIn(0, JwAgent.MAX_STEPS) / JwAgent.MAX_STEPS.toFloat()).coerceAtLeast(0.03f)).fillMaxHeight().clip(CircleShape).background(C.Ink))
+        }
+        val shown = run.steps.takeLast(4)
+        Column(Modifier.padding(top = 10.dp)) {
+            if (shown.isEmpty()) Text(tr("AI 在看网页…"), fontSize = 13.sp, color = C.Soft, modifier = Modifier.padding(vertical = 4.dp))
+            shown.forEachIndexed { i, st -> JwAiStepRow(st, now = i == shown.size - 1) }
+        }
+        Text(tr("网页内容只发给你在「AI 设置」里填的服务商；AI 不能输入任何东西。"), fontSize = 11.sp, color = C.Faint, lineHeight = 15.sp, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+@Composable
+private fun JwAiStepRow(st: JwAgent.Step, now: Boolean) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        // 第几步：小圆片；正在做的那步用琥珀色（Native 的「现在」）
+        Box(Modifier.size(20.dp).clip(CircleShape).background(if (now && !st.refused) C.Clay else C.Well), contentAlignment = Alignment.Center) {
+            Text(if (st.n > 0) "${st.n}" else "·", fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                color = if (now && !st.refused) C.OnClay else C.Soft, style = LocalTextStyle.current.copy(shadow = null))
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(jwAiStepText(st), fontSize = 13.sp, color = if (now) C.Ink else C.Soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (st.refused) Text(tr("已拦下"), fontSize = 11.sp, color = C.Ink, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(start = 8.dp).border(1.dp, C.Ink.copy(alpha = 0.35f), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp))
+    }
+}
+
+/** 第一次用的说明（隐私）：发什么、发给谁、AI 不能做什么。 */
+@Composable
+private fun JwAiConsentDialog(host: String, onYes: () -> Unit, onNo: () -> Unit) {
+    AlertDialog(onDismissRequest = onNo, containerColor = Color.Transparent, tonalElevation = 0.dp, shape = DialogShape, modifier = dialogGlass(),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SparkleIcon(C.Clay, filled = true, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(tr("AI 帮我找课表"), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = C.Ink)
+            }
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(tr("请你自己先在网页里登录。之后 AI 会读取当前网页的文字、表格和截图，发给你在「AI 设置」里填的服务商（{0}），由它帮你点到课表页面、读出课表，再进导入预览。AI 不能输入任何东西，也不会碰密码框，账号密码不会发出去。最多 {1} 步，随时可以停止。",
+                    host.ifEmpty { tr("你自己的服务商") }, JwAgent.MAX_STEPS), fontSize = 14.sp, color = C.Soft, lineHeight = 20.sp)
+                Column(Modifier.padding(top = 12.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.Well).padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    for (t in listOf(tr("登录、验证码由你自己完成"), tr("AI 只能读页面、点链接、返回、滚动、截图"), tr("不读输入框，不碰密码框"))) Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Dot(C.Ink, 4.dp); Spacer(Modifier.width(10.dp)); Text(t, fontSize = 13.sp, color = C.Ink, lineHeight = 18.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = { Text(tr("同意并开始"), fontSize = 15.sp, color = C.Cream, fontWeight = FontWeight.SemiBold, style = LocalTextStyle.current.copy(shadow = null),
+            modifier = Modifier.clip(CircleShape).background(C.Ink).clickable { onYes() }.padding(horizontal = 18.dp, vertical = 10.dp)) },
+        dismissButton = { Text(tr("取消"), fontSize = 15.sp, color = C.Soft,
+            modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { onNo() }.padding(horizontal = 12.dp, vertical = 10.dp)) })
+}
+
+@Composable
+private fun JwAiDialog(title: String, body: String, yes: String, onYes: () -> Unit, onNo: () -> Unit) {
+    AlertDialog(onDismissRequest = onNo, containerColor = Color.Transparent, tonalElevation = 0.dp, shape = DialogShape, modifier = dialogGlass(),
+        title = { Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = C.Ink) },
+        text = { Text(body, fontSize = 14.sp, color = C.Soft, lineHeight = 20.sp) },
+        confirmButton = { Text(yes, fontSize = 15.sp, color = C.Cream, fontWeight = FontWeight.SemiBold, style = LocalTextStyle.current.copy(shadow = null),
+            modifier = Modifier.clip(CircleShape).background(C.Ink).clickable { onYes() }.padding(horizontal = 18.dp, vertical = 10.dp)) },
+        dismissButton = { Text(tr("取消"), fontSize = 15.sp, color = C.Soft,
+            modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { onNo() }.padding(horizontal = 12.dp, vertical = 10.dp)) })
+}

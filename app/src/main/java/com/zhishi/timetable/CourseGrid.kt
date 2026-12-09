@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
@@ -72,6 +73,8 @@ object TimetableTest {
     @Volatile var autoImport = false
     /** 教务导入页搜索框预填（冒烟测试截学校搜索用）。 */
     @Volatile var query: String? = null
+    /** 教务导入页的 WebView（只有带测试钩子的构建才记：冒烟测试假装用户登录）。 */
+    @Volatile var jwWeb: java.lang.ref.WeakReference<android.webkit.WebView>? = null
 }
 
 /** 「导入课表」自动弹出的规则。 */
@@ -154,7 +157,7 @@ fun TimetableScreen() {
     }
     // 还一节课都没有、也从没导入过：每次启动最多自动弹一次导入菜单（有教程在显示时不弹）
     LaunchedEffect(Unit) {
-        if (ImportPrompt.shouldAuto(courses.isNotEmpty(), ImportPrompt.imported(c), ImportPrompt.shownThisLaunch) && Tour.show.value == null && !importMenu) {
+        if (ImportPrompt.shouldAuto(courses.isNotEmpty(), ImportPrompt.imported(c), ImportPrompt.shownThisLaunch) && Tour.show.value == null && !Tour.firstPending(c) && !importMenu) {
             ImportPrompt.shownThisLaunch = true; importMenu = true
         }
     }
@@ -656,6 +659,7 @@ private fun nowY(now: Int, starts: List<Int>, ends: List<Int>, rowH: Dp): Dp? {
 /** 课块里能放下几行：课名优先，其次教室，最后老师；放不下整行的就不放，避免半截字。 */
 private class Fit(val name: Int, val room: Int, val teacher: Int)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CourseBlock(k: Block, live: Boolean, past: Boolean, m: Modifier, onClick: () -> Unit) {
     val (bg, fg) = courseTone(C.dark)
@@ -666,12 +670,14 @@ private fun CourseBlock(k: Block, live: Boolean, past: Boolean, m: Modifier, onC
     val appear = remember { Animatable(0f) }
     LaunchedEffect(Unit) { appear.animateTo(1f, tween(320, easing = FastOutSlowInEasing)) }
     val shape = RoundedCornerShape(12.dp)
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     // Native：课块是 well 色的实心块 + 墨色字，不给每门课上彩色；正在上的那节是白底 + 1.5dp 琥珀描边；上完的淡到 45%；非本周的只是一圈虚边
     val fill = when { !k.on -> Color.Transparent; live -> C.Card; else -> bg }
     val edge = when { live -> C.Clay; !k.on -> C.Hair; else -> Color.Transparent }
     Box(m.graphicsLayer { alpha = appear.value * (if (past && !live) 0.45f else 1f); translationY = (1f - appear.value) * 12f }
         .clip(shape).background(fill).border(if (live) 1.5.dp else 1.dp, edge, shape)
-        .clickable { onClick() }) {
+        // 点、长按都打开编辑（长按带一下震动；新手小提示里说的「点或长按课块」）
+        .combinedClickable(onLongClick = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); onClick() }) { onClick() }) {
         val tc = if (k.on) fg else C.Tert
         val showLvl = Term.showLevel(c0)
         val lvl = k.s.level.coerceIn(0, 2)
