@@ -47,11 +47,12 @@ adb shell input keyevent KEYCODE_WAKEUP
 adb logcat -b all -c
 adb install -r -g out/test-debug.apk || { echo "INSTALL FAILED"; exit 1; }
 : > shots/checks.txt
-# 新装：先只换成中文（不放示例数据），让新手引导自己弹出来，七页各截一张
+# 先放示例数据、换成中文（和以前一样：模拟器刚装好时第一次启动最稳），再用 fresh 回到「刚装好」的样子截新手引导七页
+hook --ez seed true; sleep 6
 hook --es setlang zh; sleep 10
 for i in $(seq 1 20); do adb shell pidof $P > /dev/null && break; sleep 1; done
-adb shell am start -n $P/$A > /dev/null; sleep 5
-shot 00-onb-1-hello 2
+sleep 3
+hook --ez fresh true --es tour first --ei tourpage 1; shot 00-onb-1-hello 4
 for n in 2 3 4 5 6 7; do hook --es tour first --ei tourpage $n; shot "00-onb-$n" 3; done
 adb logcat -d -s ZhishiTest | grep "TOUR page" > shots/onboarding.txt
 check grep -q "TOUR page 7 ready" shots/onboarding.txt
@@ -74,7 +75,7 @@ hook --es tour first --ei tourpage 3; shot 00-onb-en-3 3
 hook --es tour first --ei tourpage 4; shot 00-onb-en-4 3
 hook --es setlang zh; sleep 10
 for i in $(seq 1 20); do adb shell pidof $P > /dev/null && break; sleep 1; done
-hook --ez seed true; sleep 4
+sleep 3
 hook --ez seed true --ei mode 1; sleep 4
 # 新功能（老用户升级后看到的）
 hook --es tour new; shot 00-whatsnew-1 3

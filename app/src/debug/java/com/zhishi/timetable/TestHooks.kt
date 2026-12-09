@@ -41,6 +41,12 @@ object TestHooks {
         if (i.getBooleanExtra("wrows", false)) widgetRows(c, i.getStringExtra("wtag") ?: "")
         // 教程：--ez notour true 全部当看过（冒烟测试不被挡住）；--es tour first|new 直接弹出来截图
         if (i.getBooleanExtra("notour", false)) Tour.skipAll(c)
+        //  --ez fresh true 回到「刚装好」：清空课表、待办、开学日期，新手引导和小提示都当没看过（截新手引导用）
+        if (i.getBooleanExtra("fresh", false)) {
+            Term.setDesired(c, emptyList()); TodoStore.save(c, emptyList()); Term.setTermStart(c, -1L)
+            c.getSharedPreferences("tour", Context.MODE_PRIVATE).edit().putBoolean("firstPending", true).remove("page").apply()
+            Tips.reset(c, null); Tour.resume.value = null
+        }
         //  --ei tourpage N 新手引导翻到第 N 页（从 1 开始）；--es tipreset table|ai|all 让小提示再出现一次
         i.getStringExtra("tour")?.let { if (it == "first") Tour.open(c, (i.getIntExtra("tourpage", 1) - 1)) else Tour.show.value = it }
         if (i.hasExtra("tourpage") && i.getStringExtra("tour") == null) Tour.page.value = (i.getIntExtra("tourpage", 1) - 1).coerceIn(0, Tour.FIRST.size - 1)
