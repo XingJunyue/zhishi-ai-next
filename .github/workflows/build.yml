@@ -1,7 +1,8 @@
 name: build
 # 知时 AI Next（预览仓库）：不依赖任何 secret。
-#  - build：单元测试 → 打 release 包（-Ppreview：应用内更新关掉；签名用仓库里的预览密钥 app/next-preview.p12）+ 给模拟器用的 debug 包（带 x86 的 so）
-#  - release：把安装包发到预发布 next-1（每次覆盖，tag 指向这次的提交）
+#  - build：单元测试 → 打 release 包（main 是正式版、应用内更新打开；别的分支 -Ppreview 关掉更新；签名见 app/build.gradle.kts）+ 给模拟器用的 debug 包（带 x86 的 so）
+#  - aicrash：模拟器上的 AI 助手发消息回归测试（闪退就失败，挡住发布）
+#  - release（只在 main）：正式版 next-<run>，附 zhishi-ai-next-<run>.apk（App 的自动更新认这套名字）
 #  - shots：模拟器上截图巡游（tools/shots.sh），失败不挡发布，截图作为 artifact「shots」
 on:
   push:
@@ -22,10 +23,11 @@ jobs:
       - name: Unit tests
         run: gradle :app:testDebugUnitTest -Ppreview --no-daemon
       - name: Build release apk
+        # main = 正式版（应用内自动检查更新打开）；别的分支 = 预览（更新关掉，不发布）
         run: |
-          gradle :app:assembleRelease -Ppreview --no-daemon
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then gradle :app:assembleRelease --no-daemon; want=false; else gradle :app:assembleRelease -Ppreview --no-daemon; want=true; fi
           bc=app/build/generated/source/buildConfig/release/com/zhishi/timetable/BuildConfig.java
-          grep -q "PREVIEW = true" "$bc"; grep "PREVIEW\|APPLICATION_ID" "$bc"
+          grep -q "PREVIEW = $want" "$bc"; grep "PREVIEW\|APPLICATION_ID\|VERSION_CODE" "$bc"
           mkdir out
           cp app/build/outputs/apk/release/app-release.apk out/zhishi-ai-next-${{ github.run_number }}.apk
       - name: Build test apk (with x86 libs for the emulator)
@@ -39,24 +41,51 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: out, path: out }
 
-  release:
+  # AI 助手发消息闪退的回归测试（模拟器 + 假接口，tools/aicrash.sh）：闪退就失败，挡住发布
+  aicrash:
     needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: out, path: out }
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash tools/aicrash.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: aicrash, path: shots }
+
+  # 正式版：只在 main 上发。标签 / 安装包的名字和 App 里的 UpdateScheme（Updater.kt）必须一致：next-<run> + zhishi-ai-next-<run>.apk
+  release:
+    needs: [build, aicrash]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: out, path: out }
-      - name: Publish prerelease next-1
+      - name: Publish release next-<run>
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           n="${{ github.run_number }}"
-          gh release delete next-1 --yes --cleanup-tag 2>/dev/null || true
-          git push origin :refs/tags/next-1 2>/dev/null || true
-          gh release create next-1 "out/zhishi-ai-next-$n.apk" --prerelease --latest=false --target "${{ github.sha }}" \
-            --title "知时 AI Next 预览（build $n）" \
-            --notes "知时 AI Next 预览安装包（包名 com.zhishi.timetable.ai.next，可以和知时 AI 同时安装；应用内更新已关闭）。提交 ${{ github.sha }}：$(git log -1 --pretty=%s)"
+          grep -q 'TAG_PREFIX = "next-"' app/src/main/java/com/zhishi/timetable/Updater.kt
+          grep -q 'ASSET_PREFIX = "zhishi-ai-next-"' app/src/main/java/com/zhishi/timetable/Updater.kt
+          { cat tools/release-notes.md; echo; echo "提交 ${{ github.sha }}：$(git log -1 --pretty=%s)"; } > notes.md
+          gh release create "next-$n" "out/zhishi-ai-next-$n.apk" --latest --target "${{ github.sha }}" \
+            --title "知时 AI Next $n" --notes-file notes.md
 
   shots:
     needs: build

@@ -227,14 +227,45 @@ object VoiceFlow {
     /** 按住多久以内松开算「点了一下」（毫秒）。 */
     const val SHORT_MS = 350L
 
-    fun press(engineOk: Boolean, modelReady: Boolean, downloading: Boolean, perm: MicPerm, busy: Boolean): Press = when {
+    /**
+     * 用哪个识别：手机有系统语音识别（任何厂商的默认识别服务，不认具体是谁家的）就优先用它；
+     * 没有、用户在设置里关掉了「优先用系统识别」、或者这次运行里系统识别已经报过「用不了」，才用离线模型。
+     */
+    enum class Engine { SYSTEM, OFFLINE, NONE }
+    fun engine(preferSystem: Boolean, systemAvailable: Boolean, systemBroken: Boolean, offlineOk: Boolean): Engine = when {
+        preferSystem && systemAvailable && !systemBroken -> Engine.SYSTEM
+        offlineOk -> Engine.OFFLINE
+        systemAvailable && !systemBroken -> Engine.SYSTEM   // 关了「优先」但离线也用不了：还是用系统的
+        else -> Engine.NONE
+    }
+
+    /** 按下主按钮：system = 这次用系统识别（不需要下载模型，只要麦克风权限）。 */
+    fun press(engineOk: Boolean, modelReady: Boolean, downloading: Boolean, perm: MicPerm, busy: Boolean, system: Boolean = false): Press = when {
         busy -> Press.BUSY
+        system -> when (perm) { MicPerm.GRANTED -> Press.START; MicPerm.BLOCKED -> Press.PERMISSION_BLOCKED; else -> Press.EXPLAIN_PERMISSION }
         !engineOk -> Press.UNSUPPORTED
         !modelReady || downloading -> Press.NEED_MODEL
         perm == MicPerm.GRANTED -> Press.START
         perm == MicPerm.BLOCKED -> Press.PERMISSION_BLOCKED
         else -> Press.EXPLAIN_PERMISSION
     }
+
+    /** 系统识别报错（SpeechRecognizer.ERROR_* 的数值）怎么处理。 */
+    enum class SysErr { QUIET, PERMISSION, NETWORK, RETRY, BROKEN }
+    fun sysErr(code: Int): SysErr = when (code) {
+        6, 7 -> SysErr.QUIET                 // SPEECH_TIMEOUT / NO_MATCH：没听到话，安静结束
+        9 -> SysErr.PERMISSION               // INSUFFICIENT_PERMISSIONS
+        1, 2, 4, 10, 11 -> SysErr.NETWORK    // 网络超时 / 网络 / 服务器 / 请求太多 / 服务断开
+        5, 8 -> SysErr.RETRY                 // CLIENT / RECOGNIZER_BUSY：一般是上一次还没结束
+        else -> SysErr.BROKEN                // AUDIO、不支持这种语言、语言包不可用……：这次运行里改用离线模型
+    }
+    /** 系统识别用的语言：跟 App 的界面语言（中文 = 普通话）。 */
+    fun sysLang(appLang: String): String = when (appLang) {
+        "zh" -> "zh-CN"; "en" -> "en-US"; "ja" -> "ja-JP"; "ko" -> "ko-KR"; "de" -> "de-DE"; "fr" -> "fr-FR"; "es" -> "es-ES"; else -> "zh-CN"
+    }
+    /** 系统识别一句说完后，用户还没点结束（还在听、没到 60 秒）：接着听下一句。 */
+    fun sysContinue(stopRequested: Boolean, cancelled: Boolean, recording: Boolean, elapsedMs: Long, maxMs: Long): Boolean =
+        !stopRequested && !cancelled && recording && elapsedMs < maxMs
 
     /** 没有权限时：申请过、系统又不再给说明（「拒绝且不再询问」）= 只能去设置里开。 */
     fun perm(granted: Boolean, askedBefore: Boolean, rationale: Boolean): MicPerm = when {

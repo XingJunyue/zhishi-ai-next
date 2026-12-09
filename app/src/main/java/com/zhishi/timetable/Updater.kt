@@ -30,8 +30,38 @@ import java.net.URL
 
 data class Release(val code: Int, val name: String, val notes: String, val url: String)
 
-object Updater {
+/**
+ * 发布在哪、叫什么：**只改这里**就能换仓库 / 标签 / 安装包的命名（CI 的 release job 要用同一套名字，见 .github/workflows/build.yml）。
+ * 正式版：仓库 [REPO] 里的正式发布（不是预发布），标签 `next-<versionCode>`，附件 `zhishi-ai-next-<versionCode>.apk`；
+ * versionCode = CI 的 run number。预发布 / 草稿一律不算更新（API 里看 prerelease 字段；releases/latest 本来就跳过预发布）。
+ */
+object UpdateScheme {
     const val REPO = "XingJunyue/zhishi-ai-next"
+    const val TAG_PREFIX = "next-"
+    const val ASSET_PREFIX = "zhishi-ai-next-"
+    fun tag(code: Int) = "$TAG_PREFIX$code"
+    fun asset(code: Int) = "$ASSET_PREFIX$code.apk"
+    fun apkUrl(code: Int) = "https://github.com/$REPO/releases/download/${tag(code)}/${asset(code)}"
+    private val TAG_RE = Regex("^" + Regex.escape(TAG_PREFIX) + "(\\d+)$")
+    /** 标签 → 版本号；不是这套命名的（比如别的标签）返回 null。 */
+    fun codeOf(tag: String): Int? = TAG_RE.find(tag.trim())?.groupValues?.get(1)?.toIntOrNull()
+    /** releases/latest 的跳转地址（…/releases/tag/next-12）→ 版本号。 */
+    fun codeOfLocation(loc: String): Int? = loc.substringAfter("/releases/tag/", "").substringBefore('?').substringBefore('#')
+        .let { if (it.isEmpty()) null else codeOf(java.net.URLDecoder.decode(it, "UTF-8")) }
+    /** 下载地址 → 版本号（核对下载下来的安装包用）。 */
+    fun codeOfUrl(url: String): Int? = Regex("/releases/download/([^/]+)/").find(url)?.groupValues?.get(1)?.let { codeOf(it) }
+
+    /** GitHub API 的发布列表（JSON 数组的每一项）→ 正式版；草稿、预发布、名字不对、没带对应安装包的都跳过。 */
+    data class Api(val tag: String, val name: String, val body: String, val draft: Boolean, val prerelease: Boolean, val assets: List<String>)
+    fun pick(list: List<Api>): Release? = list.mapNotNull { a ->
+        val code = codeOf(a.tag)
+        if (a.draft || a.prerelease || code == null || asset(code) !in a.assets) null
+        else Release(code, a.name.ifBlank { a.tag }, a.body, apkUrl(code))
+    }.maxByOrNull { it.code }
+}
+
+object Updater {
+    const val REPO = UpdateScheme.REPO
 
     /** 直连优先，失败再走国内加速镜像（只代理 github.com 的下载链接）。 */
     val MIRRORS = listOf("", "https://ghfast.top/", "https://gh-proxy.com/", "https://ghproxy.net/")
@@ -67,43 +97,35 @@ object Updater {
             lock.notifyAll()
         }
         val jobs = ArrayList<() -> Unit>()
-        // 1) GitHub API：列出最近的发布（有更新说明）
+        // 1) GitHub API：列出最近的发布（有更新说明）；只认正式版
         jobs += {
-            val con = open("https://api.github.com/repos/$REPO/releases?per_page=5", 6_000)
+            val con = open("https://api.github.com/repos/$REPO/releases?per_page=10", 6_000)
             con.setRequestProperty("Accept", "application/vnd.github+json")
             con.setRequestProperty("Cache-Control", "no-cache")
             val rc = con.responseCode
             if (rc == 404) priv = true
             if (rc == 200) {
                 val arr = org.json.JSONArray(con.inputStream.bufferedReader().readText())
-                for (k in 0 until arr.length()) {
+                val list = (0 until arr.length()).map { k ->
                     val j = arr.getJSONObject(k)
-                    if (j.optBoolean("draft") || j.optBoolean("prerelease")) continue
-                    val code = j.optString("tag_name").substringAfterLast('-').toIntOrNull() ?: continue
-                    take(Release(code, j.optString("name"), j.optString("body"), apk(code)), "")
+                    val assets = j.optJSONArray("assets")?.let { a -> (0 until a.length()).map { a.getJSONObject(it).optString("name") } } ?: emptyList()
+                    UpdateScheme.Api(j.optString("tag_name"), j.optString("name"), j.optString("body"), j.optBoolean("draft"), j.optBoolean("prerelease"), assets)
                 }
+                UpdateScheme.pick(list)?.let { take(it, "") }
             }
         }
-        // 2) 每个镜像读 releases/latest 的跳转
+        // 2) 每个镜像读 releases/latest 的跳转（GitHub 的 latest 本来就不指向预发布 / 草稿）
         for (m in MIRRORS) jobs += {
             val con = open(m + "https://github.com/$REPO/releases/latest" + bust, 6_000)
             con.instanceFollowRedirects = false
             con.setRequestProperty("Cache-Control", "no-cache")
             val rc = con.responseCode
             val loc = con.getHeaderField("Location") ?: ""
-            val code = Regex("ai-(\\d+)").find(loc)?.groupValues?.get(1)?.toIntOrNull()
+            val code = UpdateScheme.codeOfLocation(loc)
             if (rc in 300..399 && code != null) take(Release(code, tr("知时 AI {0}", code), "", apk(code)), m)
             if (rc == 404) priv = true
         }
-        // 3) 发布的 atom 订阅，再兜底一次
-        for (m in MIRRORS.take(2)) jobs += {
-            val con = open(m + "https://github.com/$REPO/releases.atom" + bust, 6_000)
-            if (con.responseCode == 200) {
-                val txt = con.inputStream.bufferedReader().readText()
-                Regex("ai-(\\d+)").findAll(txt).mapNotNull { it.groupValues[1].toIntOrNull() }.maxOrNull()
-                    ?.let { take(Release(it, tr("知时 AI {0}", it), "", apk(it)), m) }
-            }
-        }
+        // （以前还读 releases.atom 兜底：atom 里分不出预发布，去掉了）
         var left = jobs.size
         for (j in jobs) Thread {
             try { j() } catch (x: Exception) {}
@@ -125,13 +147,13 @@ object Updater {
         return r
     }
 
-    private fun apk(code: Int) = "https://github.com/$REPO/releases/download/ai-$code/zhishi-ai-$code.apk"
+    private fun apk(code: Int) = UpdateScheme.apkUrl(code)
 
     fun download(c: Context, url: String, progress: (Float) -> Unit): File {
         if (!enabled()) throw IllegalStateException("updater disabled in preview build")
         val order = listOf(mirror) + MIRRORS.filter { it != mirror }
         var last: Exception? = null
-        val want = Regex("ai-(\\d+)").find(url)?.groupValues?.get(1)?.toIntOrNull()
+        val want = UpdateScheme.codeOfUrl(url)
         for (m in order) {
             try {
                 val f = fetch(c, m + url, progress)
@@ -276,7 +298,7 @@ fun UpdatePrompt() {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     val pr = remember { c.getSharedPreferences("upd", Context.MODE_PRIVATE) }
-    var rel by remember { mutableStateOf<Release?>(pr.getInt("need", 0).let { n -> if (n > BuildConfig.VERSION_CODE) Release(n, tr("知时 AI {0}", n), pr.getString("needNotes", "") ?: "", "https://github.com/${Updater.REPO}/releases/download/ai-$n/zhishi-ai-$n.apk") else null }) }
+    var rel by remember { mutableStateOf<Release?>(pr.getInt("need", 0).let { n -> if (n > BuildConfig.VERSION_CODE) Release(n, tr("知时 AI {0}", n), pr.getString("needNotes", "") ?: "", UpdateScheme.apkUrl(n)) else null }) }
     var state by remember { mutableStateOf("ask") } // ask downloading error noperm
     var prog by remember { mutableStateOf(0f) }
 

@@ -564,7 +564,7 @@ private fun CentreButton(input: String, onSend: () -> Unit) {
                     if (up) sendNow()
                     return@awaitEachGesture
                 }
-                val go = VoiceFlow.press(Voice.engineOk, Voice.installed(c), Voice.dl.value.busy, Voice.perm(c), Voice.active)
+                val go = Voice.press(c)
                 when (go) {
                     VoiceFlow.Press.START -> { Voice.prefix = inputNow; Voice.start(c) { toast(it) } }
                     VoiceFlow.Press.NEED_MODEL -> Voice.dialog.value = "model"
@@ -607,7 +607,8 @@ private fun CentreButton(input: String, onSend: () -> Unit) {
             Voice.dialog.value = null
             if (Voice.perm(c) == MicPerm.GRANTED) toast(tr("语音模型已就绪，轻点主按钮说话")) else Voice.dialog.value = "perm"
         })
-        "perm" -> VoiceAskDialog(tr("使用麦克风"), tr("说话时，知时 AI 要用麦克风录音。声音只在这台手机上离线转成文字，不会上传，也不保存录音。"), tr("继续"),
+        "perm" -> VoiceAskDialog(tr("使用麦克风"), if (Voice.engine(c) == VoiceFlow.Engine.SYSTEM) tr("说话时，知时 AI 要用麦克风录音，由手机系统的语音识别转成文字（有的手机会联网识别）。知时 AI 不保存录音。")
+            else tr("说话时，知时 AI 要用麦克风录音。声音只在这台手机上离线转成文字，不会上传，也不保存录音。"), tr("继续"),
             onYes = { Voice.dialog.value = null; ask.launch(Manifest.permission.RECORD_AUDIO) }, onNo = { Voice.dialog.value = null })
         "blocked" -> VoiceAskDialog(tr("麦克风权限被关掉了"), tr("要用语音输入，请在系统设置里给知时 AI 打开「麦克风」权限。"), tr("去设置"),
             onYes = { Voice.dialog.value = null; openAppSettings(c) }, onNo = { Voice.dialog.value = null })

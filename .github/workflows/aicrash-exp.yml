@@ -4,8 +4,21 @@ on:
   workflow_dispatch:
   push:
     branches: [fix-crash-voice]
-    paths: ['.github/workflows/aicrash-exp.yml', 'tools/exp/**']
+    paths: ['.github/workflows/aicrash-exp.yml', 'tools/exp/**', 'tools/aicrash.sh']
 jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v3
+        with: { gradle-version: '8.14.3' }
+      - run: gradle :app:testDebugUnitTest -Ppreview --no-daemon
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: test-report, path: app/build/reports/tests }
   exp:
     runs-on: ubuntu-latest
     timeout-minutes: 50

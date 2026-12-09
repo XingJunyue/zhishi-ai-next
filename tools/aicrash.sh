@@ -15,12 +15,15 @@ sleep 10
 adb shell input keyevent KEYCODE_WAKEUP
 adb logcat -b all -c
 adb install -r -g out/test-debug.apk || { echo "INSTALL FAILED"; exit 1; }
-python3 tools/fake_ai.py 8766 2> shots/aicrash-fake-ai.log &
+python3 tools/fake_ai.py 8766 > shots/aicrash-fake-ai.log 2>&1 < /dev/null &
+FA=$!
+trap 'kill $FA 2>/dev/null' EXIT
 sleep 1; adb reverse tcp:8766 tcp:8766
 hook --ez seed true --ez notour true; sleep 6
 hook --es setlang zh; sleep 10
 hook --es aifake http://127.0.0.1:8766; sleep 2
 hook --ez notour true; sleep 2
+adb logcat -b main -c; hook --ez asrengine true; sleep 2; adb logcat -d -s ZhishiTest | grep "VOICE engine" | tee shots/aicrash-voice-engine.txt
 step() {  # step 名字 钩子参数…
   local n=$1; shift
   adb logcat -b main -c

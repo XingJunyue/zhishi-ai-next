@@ -4,7 +4,12 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -65,7 +70,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * 离线语音输入：sherpa-onnx（k2-fsa，Apache-2.0）流式中文识别，声音只在手机上转成文字，不上传、不存录音。
+ * 语音输入：优先用手机系统的语音识别（`SpeechRecognizer`，用的是手机设置里的默认识别服务，不认具体厂商）；
+ * 手机上没有系统识别服务（或用户在「AI 设置」里关掉了「优先用系统识别」、或这次运行里系统识别报过用不了）时，
+ * 才用下面的离线识别：sherpa-onnx（k2-fsa，Apache-2.0）流式中文识别，声音只在手机上转成文字，不上传、不存录音。
  * 模型不打进安装包，第一次用时下载（AsrSpec / AsrInstaller，Asr.kt）到 filesDir/asr/model。
  * 只带 arm64-v8a / armeabi-v7a 的 so；别的架构（或 so 加载失败）engineOk = false，界面上说明用不了。
  */
@@ -321,11 +328,119 @@ object Voice {
 
     private var session: Session? = null
 
-    /** 开始录（调用前已确认有模型、有权限）。 */
+    // ---- 系统语音识别 ----
+    /** 设置：优先用系统识别（默认开）。 */
+    fun preferSystem(c: Context): Boolean = try { prefs(c).getBoolean("sys", true) } catch (x: ClassCastException) { true }
+    fun setPreferSystem(c: Context, on: Boolean) { prefs(c).edit().putBoolean("sys", on).apply(); sysBroken = false; ver.value++ }
+    /** 手机上有没有可用的系统识别服务（Android 11+ 要在清单里声明 queries RecognitionService 才看得到）。 */
+    fun systemAvailable(c: Context): Boolean = try { SpeechRecognizer.isRecognitionAvailable(c) } catch (t: Throwable) { false }
+    /** 这次运行里系统识别报过「用不了」（不支持这种语言、录不了音……）：之后都用离线的。 */
+    @Volatile var sysBroken = false
+    fun engine(c: Context): VoiceFlow.Engine = VoiceFlow.engine(preferSystem(c), systemAvailable(c), sysBroken, engineOk)
+    /** 主按钮按下去该干什么（和原来一样，只是用系统识别时不需要下载模型）。 */
+    fun press(c: Context): VoiceFlow.Press {
+        val sys = engine(c) == VoiceFlow.Engine.SYSTEM
+        return VoiceFlow.press(engineOk || sys, installed(c), dl.value.busy, perm(c), active, system = sys)
+    }
+
+    /** 系统识别的一次输入（全部在主线程）：一句说完、用户还没点结束就接着听，几句拼起来。 */
+    private class SysSession(val c: Context, val err: (String) -> Unit) : RecognitionListener {
+        var stopReq = false
+        var cancel = false
+        private var done = false
+        private val segs = ArrayList<String>()
+        private var partial = ""
+        private val t0 = SystemClock.elapsedRealtime()
+        private var sr: SpeechRecognizer? = null
+
+        fun begin(): Boolean = try {
+            sr = SpeechRecognizer.createSpeechRecognizer(c).also { it.setRecognitionListener(this); it.startListening(intent()) }
+            true
+        } catch (t: Throwable) { Log.w(TAG, "system asr start: $t"); false }
+
+        private fun intent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, VoiceFlow.sysLang(Tr.lang))
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, c.packageName)
+            // 停顿多久算说完（很多识别服务不理这两个，就用它自己的）
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+        }
+        private fun first(b: Bundle?): String? = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+        private fun show() { if (!cancel) live.value = VoiceFlow.spoken(segs, partial) }
+
+        /** 点结束：让识别服务把最后一点认完（onResults 里收尾）；有的服务不回，3 秒后自己收尾。 */
+        fun requestStop() {
+            stopReq = true
+            try { sr?.stopListening() } catch (t: Throwable) {}
+            main.postDelayed({ finish() }, 3000)
+        }
+        fun cancelNow() { cancel = true; try { sr?.cancel() } catch (t: Throwable) {}; finish() }
+
+        fun finish() {
+            if (done) return
+            done = true
+            if (!cancel) { if (partial.isNotBlank()) { segs += partial.trim(); partial = "" }; show() }
+            try { sr?.destroy() } catch (t: Throwable) {}
+            sr = null
+            if (sys === this) { sys = null; recording.value = false; finishing.value = false; armed.value = false; latched.value = false }
+        }
+
+        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+        override fun onPartialResults(b: Bundle?) { if (done) return; first(b)?.let { partial = it }; show() }
+        override fun onResults(b: Bundle?) {
+            if (done) return
+            val t = first(b)?.trim().orEmpty()
+            if (t.isNotEmpty()) segs += t
+            partial = ""; show()
+            if (VoiceFlow.sysContinue(stopReq, cancel, recording.value, SystemClock.elapsedRealtime() - t0, MAX_MS)) {
+                try { sr?.startListening(intent()) } catch (x: Throwable) { Log.w(TAG, "system asr restart: $x"); finish() }
+            } else finish()
+        }
+        override fun onError(error: Int) {
+            if (done) return
+            Log.w(TAG, "system asr error $error")
+            val had = segs.isNotEmpty() || partial.isNotBlank()
+            when (VoiceFlow.sysErr(error)) {
+                VoiceFlow.SysErr.QUIET -> {
+                    // 说完一句后的停顿也会报「没听到」：用户还没点结束就接着听
+                    if (VoiceFlow.sysContinue(stopReq, cancel, recording.value, SystemClock.elapsedRealtime() - t0, MAX_MS)) {
+                        try { sr?.cancel(); sr?.startListening(intent()); return } catch (x: Throwable) {}
+                    }
+                }
+                VoiceFlow.SysErr.PERMISSION -> err(tr("没有麦克风权限，用不了语音输入"))
+                VoiceFlow.SysErr.NETWORK -> if (!had) err(tr("系统语音识别没连上网络，换个网络再试，或者在「AI 设置」里改用离线识别"))
+                VoiceFlow.SysErr.RETRY -> if (!had && !stopReq) err(tr("语音识别出错了，再试一次"))
+                VoiceFlow.SysErr.BROKEN -> if (!had) {
+                    sysBroken = true
+                    err(if (engineOk) tr("系统语音识别用不了，已改用离线识别，再点一下说话") else tr("系统语音识别用不了"))
+                }
+            }
+            finish()
+        }
+    }
+    private var sys: SysSession? = null
+
+    /** 开始录（调用前已确认有模型 / 有系统识别、有权限）。 */
     fun start(c: Context, onError: (String) -> Unit) {
-        if (session != null) return
+        if (session != null || sys != null) return
         live.value = ""; armed.value = false; latched.value = false
         recording.value = true; finishing.value = false
+        if (engine(c) == VoiceFlow.Engine.SYSTEM) {
+            val s = SysSession(c.applicationContext, onError)
+            sys = s
+            if (s.begin()) return
+            // 起不来：这次运行里改用离线的
+            sys = null; sysBroken = true
+            if (!engineOk || !installed(c)) { recording.value = false; onError(tr("系统语音识别用不了")); return }
+        }
         val s = Session(c.applicationContext, onError)
         session = s
         Thread { s.run() }.apply { isDaemon = true; name = "asr-record" }.start()
@@ -333,8 +448,14 @@ object Voice {
 
     /** 松手：commit = 留下识别的字（再等最后一点识别完），否则取消。 */
     fun stop(commit: Boolean) {
-        val s = session
         latched.value = false
+        sys?.let { y ->
+            recording.value = false
+            if (commit) { finishing.value = true; y.requestStop() }
+            else { y.cancelNow(); finishing.value = false; armed.value = false; live.value = ""; cancelled.value++ }
+            return
+        }
+        val s = session
         if (s == null) { recording.value = false; finishing.value = false; armed.value = false; return }
         recording.value = false
         if (commit) { finishing.value = true; s.stop = true }
@@ -442,7 +563,13 @@ fun VoiceSettings() {
     val has = remember(Voice.ver.value, s.phase) { Voice.installed(c) }
     val bytes = remember(Voice.ver.value, has) { if (has) Voice.installer(c).bytes() else 0L }
     var confirm by remember { mutableStateOf(false) }
-    SectionTitle(tr("语音输入（离线）"), tr("AI 助手正中间的主按钮：轻点说话、再点结束；也可以按住说、松开结束、上滑取消。在手机上识别，不联网、不上传。"))
+    val sysOn = remember(Voice.ver.value) { Voice.preferSystem(c) }
+    val sysHas = remember(Voice.ver.value) { Voice.systemAvailable(c) }
+    SectionTitle(tr("语音输入"), tr("AI 助手正中间的主按钮：轻点说话、再点结束；也可以按住说、松开结束、上滑取消。"))
+    Toggle(tr("优先用手机系统的语音识别"), tr("用手机自带的语音识别，通常更准、带标点（有的手机会联网识别）。手机没有系统语音识别时，自动用下面的离线模型。"), sysOn) { Voice.setPreferSystem(c, it) }
+    Text(if (sysHas) tr("这台手机有系统语音识别") else tr("这台手机没有系统语音识别，会用离线模型"), fontSize = 13.sp, color = C.Soft, lineHeight = 18.sp,
+        modifier = Modifier.padding(start = 6.dp, top = 2.dp, bottom = 8.dp))
+    Text(tr("离线识别（在手机上识别，不联网、不上传）"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = C.Ink, modifier = Modifier.padding(start = 6.dp, top = 6.dp))
     val status = when {
         !Voice.engineOk -> tr("这台手机用不了离线语音输入")
         has -> tr("语音模型已下载（{0}）", AsrSpec.mb(bytes))
