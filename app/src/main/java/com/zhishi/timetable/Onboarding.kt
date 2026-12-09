@@ -322,18 +322,6 @@ private fun AiHero() {
     }
 }
 
-/** 一个麦克风（细线）。 */
-@Composable
-private fun MicGlyph(col: Color) {
-    androidx.compose.foundation.Canvas(Modifier.size(24.dp)) {
-        val w = size.width; val sw = w * 0.09f
-        val st = androidx.compose.ui.graphics.drawscope.Stroke(sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-        drawRoundRect(col, Offset(w * 0.35f, w * 0.08f), androidx.compose.ui.geometry.Size(w * 0.3f, w * 0.52f), androidx.compose.ui.geometry.CornerRadius(w * 0.15f), style = st)
-        drawArc(col, 0f, 180f, false, Offset(w * 0.22f, w * 0.3f), androidx.compose.ui.geometry.Size(w * 0.56f, w * 0.5f), style = st)
-        drawLine(col, Offset(w * 0.5f, w * 0.8f), Offset(w * 0.5f, w * 0.93f), sw, androidx.compose.ui.graphics.StrokeCap.Round)
-    }
-}
-
 /** 待办和日历：两个小数 + 两行待办（示例）+ 一周的小日历（今天是暖光圆）。 */
 @Composable
 private fun TodoHero() {
