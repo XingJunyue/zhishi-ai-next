@@ -15,6 +15,9 @@ for i in $(seq 1 90); do [ "$(adb shell getprop sys.boot_completed | tr -d '\r')
 adb shell settings put global hide_error_dialogs 1
 adb shell svc power stayon true
 sleep 10
+# 模拟器刚开机时 GMS 等把 CPU 占满（负载 25+），App 主线程拿不到时间片会被判 ANR，
+# 而 hide_error_dialogs 会让系统直接杀掉进程（没有 crash 日志）。等负载降下来再开始，最多等 4 分钟。
+for i in $(seq 1 48); do l=$(adb shell cat /proc/loadavg | cut -d' ' -f1); echo "load $l"; awk "BEGIN{exit !($l < 6)}" && break; sleep 5; done
 adb shell input keyevent KEYCODE_WAKEUP
 adb logcat -b all -c
 adb install -r -g out/test-debug.apk || { echo "INSTALL FAILED"; exit 1; }
@@ -32,7 +35,18 @@ for t in 1 2 3; do
   if aiwait "AI configured"; then ok=1; break; fi
 done
 [ $ok = 1 ] || { echo "AICRASH: could not configure the fake AI"; exit 1; }
-step() {  # step 名字 钩子参数…
+anrs() { adb logcat -d -b main,system | grep -c "ANR in $P"; }
+step() {  # step 名字 钩子参数…；没完成、没闪退、但期间有 ANR（系统太忙）时重试一次
+  local n=$1; shift
+  local a0 b0=${BAD:-0}; a0=$(anrs)
+  step1 "$n" "$@"
+  if ! grep -q "AISAY DONE" "shots/aicrash-$n.txt" && [ "$(adb logcat -d -b crash | grep -c 'FATAL EXCEPTION')" = 0 ] && [ "$(anrs)" != "$a0" ]; then
+    echo "AICRASH: step $n hit an ANR (no crash), load $(adb shell cat /proc/loadavg | cut -d' ' -f1); retrying once"
+    adb logcat -d -b main,system | grep -A3 "ANR in $P" | tail -8
+    sleep 20; BAD=$b0; step1 "$n" "$@"
+  fi
+}
+step1() {
   local n=$1; shift
   adb logcat -d -b main,system,crash >> shots/aicrash-logcat-steps.txt 2>/dev/null
   adb logcat -b main -c
@@ -58,6 +72,7 @@ step 4-question --es aisay "明天有什么课？"
 adb logcat -d -b main,system,crash >> shots/aicrash-logcat-steps.txt 2>/dev/null
 adb logcat -b main -c; hook --ez asrengine true; sleep 3; adb logcat -d -s ZhishiTest | grep "VOICE engine" | tee shots/aicrash-voice-engine.txt
 adb logcat -d -b crash > shots/aicrash-crash.txt
+echo "ANRs of the app during the run: $(anrs)"
 if grep -q "FATAL EXCEPTION" shots/aicrash-crash.txt; then echo "AICRASH: APP CRASHED"; sed -n 1,40p shots/aicrash-crash.txt; exit 1; fi
 [ "${BAD:-0}" = 1 ] && { echo "AICRASH: AI replied with errors or the panel was not on screen"; exit 1; }
 grep -q "AISAY CARD" shots/aicrash-2-change.txt || { echo "AICRASH: step 2 made no change card"; exit 1; }
