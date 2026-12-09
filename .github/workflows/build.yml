@@ -83,6 +83,10 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: aicrash, path: shots }
+      # 冷启动的 ANR / SIGQUIT 栈（/data/anr + dropbox），看启动时主线程卡在哪
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: anr-trace, path: shots/anr, if-no-files-found: warn }
 
   # 正式版：只在 main 上发。标签 / 安装包的名字和 App 里的 UpdateScheme（Updater.kt）必须一致：next-<run> + zhishi-ai-next-<run>.apk
   release:

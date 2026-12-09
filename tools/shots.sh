@@ -42,13 +42,25 @@ adb shell settings put system screen_off_timeout 1800000
 adb shell svc power stayon true
 sleep 15
 adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null 2>&1
+# 和 aicrash.sh 一样：模拟器刚开机时 GMS 等把 CPU 占满，App 冷启动会被判 ANR（hide_error_dialogs 会直接杀进程）。等负载降下来，最多 4 分钟
+for i in $(seq 1 48); do l=$(adb shell cat /proc/loadavg | cut -d' ' -f1); echo "load $l"; awk "BEGIN{exit !($l < 6)}" && break; sleep 5; done
 adb shell input keyevent KEYCODE_WAKEUP
 
 adb logcat -b all -c
 adb install -r -g out/test-debug.apk || { echo "INSTALL FAILED"; exit 1; }
+# 只是测试环境：adb 装的调试包没有预编译，模拟器上冷启动特别慢；先 AOT 编译（不改 App）
+adb shell cmd package compile -m speed -f $P > /dev/null 2>&1
 : > shots/checks.txt
 # 先放示例数据、换成中文（和以前一样：模拟器刚装好时第一次启动最稳），再用 fresh 回到「刚装好」的样子截新手引导七页
-hook --ez seed true; sleep 6
+# 第一次冷启动：等它真的起来（Displayed + 进程活着 + 在前台）；起来之前的 ANR 只记下来、重新打开，最多 6 次
+for t in 1 2 3 4 5 6; do
+  hook --ez seed true
+  for i in $(seq 1 40); do adb logcat -d -b system | grep -q "Displayed $P/" && break; sleep 1; done
+  sleep 8
+  if adb shell pidof $P > /dev/null && adb shell dumpsys activity activities 2>/dev/null | grep -E "topResumedActivity|mResumedActivity" | grep -q "$P"; then echo "cold start ok (try $t)"; break; fi
+  echo "cold start try $t: app not up (ANR during cold start?), relaunching" | tee -a shots/checks.txt
+  adb shell am force-stop $P; adb logcat -b system -c; sleep 5
+done
 hook --es setlang zh; sleep 10
 for i in $(seq 1 20); do adb shell pidof $P > /dev/null && break; sleep 1; done
 sleep 3
