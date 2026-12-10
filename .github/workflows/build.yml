@@ -7,7 +7,7 @@ name: build
 #  - shots：模拟器上截图巡游（tools/shots.sh），失败不挡发布，截图作为 artifact「shots」
 on:
   push:
-    branches: [main, fix-crash-voice, gem-v3]
+    branches: [main, fix-crash-voice]
   workflow_dispatch:
 permissions:
   contents: write
@@ -110,7 +110,6 @@ jobs:
 
   shots:
     needs: build
-    if: github.ref != 'refs/heads/gem-v3'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     continue-on-error: true
@@ -136,9 +135,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: shots, path: shots }
 
-  # AI 助手全屏动效预览（动画开着，tools/gemshots.sh）：空闲 / 在听 / 在想 / 深色连拍，失败不挡任何东西
+  # AI 助手全屏动效预览（动画开着，tools/gemshots.sh）：空闲 / 在听 / 在想 / 深色连拍，失败不挡任何东西；main 上不跑（只在分支 / 手动跑时用）
   gemshots:
     needs: build
+    if: github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true

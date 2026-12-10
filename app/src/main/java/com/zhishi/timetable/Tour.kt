@@ -33,6 +33,9 @@ object Tour {
 
     /** 新版本在最前面加。id 一旦发出去就不要改（用来记「看过没有」）。 */
     val WHATS_NEW = listOf(
+        Release("gem3", listOf(
+            TourPage("光", "AI 助手动效重做", "AI 助手的背景动效重新做了：底部是带发光点阵的柔和波浪，四周一圈蓝紫色走马灯边框；它在想的时候，顶上会垂下一层慢慢变色的粉彩渐变。配色参考 Gemini。", "table:0"),
+        )),
         Release("nano", listOf(
             TourPage("准", "高精度识别换成 Fun-ASR-Nano", "语音输入现在只用手机上的离线识别（不再用手机系统的语音识别）：边说边出字，说完再用 Fun-ASR-Nano 把整段重认一遍，中文更准、带标点，课表里的课名也更容易认对。第一次要下载约 1010 MB 的模型（建议连 Wi-Fi，断了能接着下）；以前下载的 SenseVoice 模型已自动删除。", "ai_settings"),
         )),

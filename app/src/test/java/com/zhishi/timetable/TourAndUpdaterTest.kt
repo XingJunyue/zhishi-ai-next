@@ -17,7 +17,7 @@ class TourAndUpdaterTest {
             assertEquals("preview", Updater.lastError)
         }
         assertEquals("XingJunyue/zhishi-ai-next", Updater.REPO)
-        assertEquals("nano", Tour.WHATS_NEW.first().id)
+        assertEquals("gem3", Tour.WHATS_NEW.first().id)
     }
 
     @Test fun firstRunVsUpgrade() {
