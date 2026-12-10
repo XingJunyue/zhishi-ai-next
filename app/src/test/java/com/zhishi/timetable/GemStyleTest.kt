@@ -51,43 +51,80 @@ class GemStyleTest {
 
     @Test fun edgeIsWavyAndWrapsAround() {
         val e = 0.6f
-        val ds = (0..400).map { GemSpec.edgeDepth(it / 400f, 3f, e) }
-        assertTrue(ds.max() - ds.min() > 0.5f)                         // 不是等宽的线
-        assertTrue(ds.all { it >= 0f })
-        assertEquals(GemSpec.edgeDepth(0f, 3f, e), GemSpec.edgeDepth(1f, 3f, e), 1e-3f) // 绕一圈首尾相接
-        assertNotEquals(GemSpec.edgeDepth(0.3f, 0f, e), GemSpec.edgeDepth(0.3f, 2f, e), 1e-3f) // 在动
-        // 能量越高伸得越深（鼓包）
-        assertTrue((0..400).maxOf { GemSpec.edgeDepth(it / 400f, 3f, 1f) } > (0..400).maxOf { GemSpec.edgeDepth(it / 400f, 3f, 0f) })
-        assertTrue(GemSpec.falloff(0f, 10f) == 1f)
-        assertTrue(GemSpec.falloff(10f, 10f) < 0.2f)
+        val ds = (0..400).map { GemSpec.edgeThick(it / 400f, 3f, e) }
+        assertTrue(ds.max() - ds.min() > 4f)                           // 不是等宽的线（dp）
+        assertTrue(ds.all { it > 0f })
+        assertEquals(GemSpec.edgeThick(0f, 3f, e), GemSpec.edgeThick(1f, 3f, e), 1e-3f) // 绕一圈首尾相接
+        assertNotEquals(GemSpec.edgeThick(0.3f, 0f, e), GemSpec.edgeThick(0.3f, 2f, e), 1e-3f) // 在动
+        assertTrue((0..400).maxOf { GemSpec.edgeThick(it / 400f, 3f, 1f) } > (0..400).maxOf { GemSpec.edgeThick(it / 400f, 3f, 0f) })
+        assertTrue(ds.max() < GemSpec.EDGE_DP)                          // 最深处也在画的范围里
     }
 
-    @Test fun particlesCappedAndFadeUpward() {
-        assertTrue(GemSpec.PARTICLES in 150..300)
-        val o = FloatArray(5)
-        var low = 0f; var high = 0f; var nl = 0; var nh = 0
-        val seen = HashSet<Int>()
-        for (i in 0 until GemSpec.PARTICLES) {
-            GemSpec.particle(i, 2.5f, 0.5f, o)
-            assertTrue(o[0] in 0f..1f); assertTrue(o[2] in 0f..1f); assertTrue(o[3] > 0f)
-            seen += o[4].toInt()
-            if (o[1] < 0.35f) { high += o[2]; nh++ } else if (o[1] > 0.7f) { low += o[2]; nl++ }
+    @Test fun bottomGlowRisesFromBottomAndFadesUp() {
+        for (t in listOf(0f, 2f, 7f)) for (u in listOf(0.1f, 0.5f, 0.9f)) {
+            val g = (0..40).map { GemSpec.field(u, it / 100f, t, 0.5f) }
+            assertTrue(g.first() > 0.8f)                                // 底部最亮
+            assertTrue(g.last() < 0.06f)                                // 40% 处基本没了（着色器只画下面 40%）
+            assertTrue(GemSpec.glow(u, 0.2f, t, 0.5f) < GemSpec.field(u, 0.2f, t, 0.5f) + 1e-6f) // 实心光比点阵短
         }
-        assertTrue(nl > 0 && nh > 0)
-        assertTrue(low / nl > high / nh)                 // 越往上越淡
-        assertEquals(setOf(0, 1, 2, 3, 4, 5), seen)      // 蓝青为主，红黄绿都在
-        // 能量越高波越大
-        fun spread(e: Float): Float { var mn = 9f; var mx = -9f; for (t in 0..40) { GemSpec.particle(10, t * 0.1f, e, o); mn = minOf(mn, o[1]); mx = maxOf(mx, o[1]) }; return mx - mn }
-        assertTrue(spread(1f) > spread(0f))
+        // 能量越高，波峰越高
+        assertTrue(GemSpec.crest(0.5f, 1f, 1f) > GemSpec.crest(0.5f, 1f, 0f))
+        // 波峰在走
+        assertNotEquals(GemSpec.crest(0.3f, 0f, 0.5f), GemSpec.crest(0.3f, 3f, 0.5f), 1e-3f)
+        // 文字区（屏幕中间往上）完全不受底部光影响
+        assertTrue(GemSpec.field(0.5f, 0.5f, 3f, 1f) < 0.01f)
     }
 
-    @Test fun alphaStaysLowBehindTextAndDarkIsSofter() {
-        for (e in listOf(0f, 0.5f, 1f)) {
-            assertTrue(GemSpec.particleAlpha(false, e) <= 0.6f)
-            assertTrue(GemSpec.particleAlpha(true, e) < GemSpec.particleAlpha(false, e))
-            assertTrue(GemSpec.edgeAlpha(true, e) < GemSpec.edgeAlpha(false, e))
+    @Test fun halftoneDotsFollowTheGlow() {
+        val p = 12f
+        assertTrue(GemSpec.dotRadius(1f, p) > 2.5f * GemSpec.dotRadius(0f, p))
+        assertTrue(GemSpec.dotRadius(1f, p) < p * 0.3f)                 // 点小、彼此分开（不是糊成一片）
+        assertEquals(0f, GemSpec.dotAlpha(0.01f), 1e-6f); assertEquals(1f, GemSpec.dotAlpha(0.5f), 1e-6f)
+        // 六角错位：相邻两行错开半格，点心离任何像素不超过一格
+        val o = FloatArray(2)
+        GemSpec.dotCenter(1f, 1f, p, o); val x0 = o[0]
+        GemSpec.dotCenter(1f, p * 0.866f + 1f, p, o); assertEquals(p / 2f, kotlin.math.abs(o[0] - x0) % p, 1e-3f)
+        for (x in 0..60) for (y in 0..60) { GemSpec.dotCenter(x * 0.7f, y * 0.7f, p, o); assertTrue(kotlin.math.hypot(o[0] - x * 0.7f, o[1] - y * 0.7f) <= p) }
+    }
+
+    @Test fun colorsArePureNeverMuddy() {
+        val c = FloatArray(3)
+        // 光边和底部的每一处都是满饱和色相（最大和最小通道差得多）——不会出现灰绿 / 土黄
+        for (k in 0..500) for (t in listOf(0f, 5f, 13f)) {
+            GemSpec.hsv(GemSpec.edgeHue(k / 500f, t), 0.85f, 1f, c)
+            assertTrue(c.max() - c.min() > 0.8f)
+            GemSpec.hsv(GemSpec.bottomHue(k / 500f, 0f, t), 0.85f, 1f, c)
+            assertTrue(c.max() - c.min() > 0.8f)
         }
-        assertTrue(GemSpec.edgeAlpha(false, 1f) > GemSpec.edgeAlpha(false, 0f))
+        // 蓝为主：大部分边是蓝 / 蓝紫
+        val blue = (0..500).count { val h = GemSpec.edgeHue(it / 500f, 2f); val f = h - kotlin.math.floor(h); f in 0.55f..0.75f }
+        assertTrue(blue > 350)
+        // 红、绿、黄都出现
+        val hues = (0..2000).map { val h = GemSpec.edgeHue(it / 2000f, 2f); h - kotlin.math.floor(h) }
+        assertTrue(hues.any { it > 0.95f || it < 0.03f }); assertTrue(hues.any { it in 0.3f..0.4f }); assertTrue(hues.any { it in 0.1f..0.2f })
+        // 主体是蓝紫，底边那团走到黄绿
+        assertEquals(0.70f, GemSpec.bottomHue(GemSpec.blobCenter(3f) + 0.5f, 0.3f, 3f), 0.05f)
+        assertTrue(GemSpec.bottomHue(GemSpec.blobCenter(3f), 0f, 3f) < 0.25f)
+        assertEquals(0xFF4285F4L, GemSpec.BLUE)
+        assertEquals(0xFF0000FF.toInt(), GemSpec.argb(2f / 3f, 1f, 1f))
+    }
+
+    @Test fun shaderMatchesSpec() {
+        // 着色器和 GemSpec 用同一组常数
+        assertTrue(Gem.SRC.contains("(0.10 + 0.06 * e) + (0.02 + 0.035 * e)"))
+        assertTrue(Gem.SRC.contains("dp * (5.0 + 9.0 * (wv + bul)) * (0.7 + 0.6 * e)"))
+        assertTrue(Gem.SRC.contains("0.645 + 0.05 * sin"))
+        assertTrue(Gem.SRC.contains("pitch * (0.07 + 0.17 * smoothstep(0.04, 0.85, g))"))
+        assertTrue(Gem.SRC.contains("float pitch = 4.4 * dp"))
+        assertTrue(Gem.SRC.contains("yb < 0.42"))
+        assertTrue(GemSpec.BOTTOM_AREA <= 0.42f)
+    }
+
+    @Test fun calmIdleFasterThinking() {
+        assertTrue(GemSpec.speed(GemSpec.Mode.IDLE) < GemSpec.speed(GemSpec.Mode.LISTEN))
+        assertTrue(GemSpec.speed(GemSpec.Mode.LISTEN) < GemSpec.speed(GemSpec.Mode.THINK))
+        for (e in listOf(0f, 0.5f, 1f)) assertTrue(GemSpec.gain(true, e) < GemSpec.gain(false, e))
+        assertTrue(GemSpec.gain(false, 1f) > GemSpec.gain(false, 0f))
     }
 
     @Test fun micLevelFromRms() {
@@ -106,14 +143,5 @@ class GemStyleTest {
         assertTrue(GemSpec.reduced(0f)); assertFalse(GemSpec.reduced(1f)); assertFalse(GemSpec.reduced(0.5f))
         assertFalse(GemSpec.animate(true)); assertTrue(GemSpec.animate(false))
         assertFalse(GemSpec.canShade(32)); assertTrue(GemSpec.canShade(33))
-    }
-
-    @Test fun blueIsPrimaryAndShaderMatchesSpec() {
-        assertEquals(0xFF4285F4L, GemSpec.BLUE)
-        val all = listOf(GemSpec.BLUE, GemSpec.BLUE_VIVID, GemSpec.CYAN, GemSpec.RED, GemSpec.YELLOW, GemSpec.GREEN)
-        assertFalse(all.contains(0xFF9B72CBL)); assertFalse(all.contains(0xFFD96570L))
-        // 着色器里的主层波浪和 GemSpec.edgeDepth 用同一组参数
-        assertTrue(Gem.EDGE_SRC.contains("wv(x, 5.0, 0.11, 9.0, 0.07, 0.0) + bul1"))
-        assertTrue(Gem.EDGE_SRC.contains("(0.55 + 0.45 * e)"))
     }
 }

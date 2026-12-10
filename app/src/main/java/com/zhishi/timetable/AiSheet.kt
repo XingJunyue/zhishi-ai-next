@@ -282,8 +282,8 @@ fun SparkleIcon(tint: Color, filled: Boolean, modifier: Modifier = Modifier) {
 }
 
 // ======================================================================
-// AI 助手的界面：「Ivory Tide」——象牙纸底、衬线字（首页 / 按钮 = next-17 的样子）；next-19 起背后是全屏动效 GemAura（GemStyle.kt）：
-// 四周波浪走马灯光边 + 底部粒子波浪，空闲平静、在听跟音量、在想更活跃。正中间一枚半透明胶囊：＋（识别截图）、墨色主按钮（说话 / 发送 / 停）、✕。
+// AI 助手的界面：「Ivory Tide」——象牙纸底、衬线字（首页 / 按钮 = next-17 的样子）；背后是全屏动效 GemAura（GemStyle.kt，gem-v3）：
+// 底部发光波浪 + 波浪里的半调点阵 + 四周细亮光边，空闲平静、在听跟音量、在想更活跃。正中间一枚半透明胶囊：＋（识别截图）、墨色主按钮（说话 / 发送 / 停）、✕。
 // ======================================================================
 
 /** Ivory Tide 的配色（浅 / 深）。 */
@@ -364,7 +364,7 @@ fun AiScreen(edge: Boolean, onBack: (() -> Unit)?, onClose: () -> Unit) {
 
     val tide = when { AiChat.busy.value != null -> Tide.THINK; Voice.active -> Tide.LISTEN; else -> Tide.IDLE }
     Box(Modifier.fillMaxSize().background(Ivory.paper).pointerInput(Unit) { detectTapGestures { } }) {
-        GemAura(tide, edge, Modifier.matchParentSize())   // 全屏动效：四周波浪光边 + 底部粒子波浪（GemStyle.kt），在内容后面、不接触摸
+        GemAura(tide, edge, Modifier.matchParentSize())   // 全屏动效：底部发光波浪 + 半调点阵 + 四周细亮光边（GemStyle.kt），在内容后面、不接触摸
         Column(Modifier.fillMaxSize().then(if (edge) Modifier.statusBarsPadding() else Modifier).imePadding()) {
             AiHeader(items.isNotEmpty(), onBack, onClose)
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(start = 26.dp, end = 26.dp, top = 6.dp, bottom = 12.dp)) {

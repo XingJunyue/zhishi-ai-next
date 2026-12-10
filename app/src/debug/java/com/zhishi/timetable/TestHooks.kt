@@ -150,18 +150,21 @@ object TestHooks {
     /**
      * 离线语音输入：
      *  --ez asrdialog true          打开 AI 面板并弹「下载语音模型」框（截图）；--ei asrprog N 假装已下载 N MB（截进度）
-     *  --es asrpartial 文字         假装正在按住说话、已经识别出这些字（截提示条和输入框）；--ez asrarmed true 上滑取消的样子；--ez asrstop true 收起
+     *  --es asrpartial 文字         假装正在按住说话、已经识别出这些字（截提示条和输入框）；--ez asrarmed true 上滑取消的样子；--ef asrlevel 0.8 假装麦克风音量（动效截图）；--ez asrstop true 收起
      *  --es asrinstall 文件名       用 app 专属目录里的模型包走一遍「主地址失败 → 换下一个地址 → 校验 → 解包」（主地址是本机连不上的端口），打 ASR INSTALL
      *  --es asrwav 文件名           把 16kHz 单声道 wav 喂给识别器，打 ASR TEXT / ASR FAIL
      *  --ez asrdelete true / --ez asrstate true
      */
     private fun voice(c: Context, i: Intent) {
+        // --es aibusy 文字：假装 AI 正在想（动效截图）；空字符串收起
+        i.getStringExtra("aibusy")?.let { AiChat.busy.value = it.ifEmpty { null } }
         if (i.getBooleanExtra("asrdelete", false)) Voice.delete(c)
         if (i.hasExtra("asrprog")) Voice.dl.value = AsrDl(AsrDl.Phase.DOWNLOADING, i.getIntExtra("asrprog", 0) * 1_000_000L, AsrSpec.SIZE, 1)
         if (i.getBooleanExtra("asrdialog", false)) { AiChat.show(i.getStringExtra("aitab") ?: "table"); Voice.dialog.value = "model" }
         i.getStringExtra("asrpartial")?.let { t ->
             AiChat.show(i.getStringExtra("aitab") ?: "table")
             Voice.prefix = ""; Voice.recording.value = true; Voice.armed.value = i.getBooleanExtra("asrarmed", false); Voice.live.value = t
+            if (i.hasExtra("asrlevel")) Voice.level.floatValue = i.getFloatExtra("asrlevel", 0f)
         }
         if (i.getBooleanExtra("asrstop", false)) Voice.stop(commit = true)
         i.getStringExtra("asrinstall")?.let { name ->
