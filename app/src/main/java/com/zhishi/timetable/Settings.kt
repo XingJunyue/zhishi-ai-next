@@ -51,13 +51,12 @@ fun MeScreen(onOpen: (String) -> Unit) {
     val chats = remember(AiChatStore.ver.value) { AiChatStore.all(c).size }
     val ready = remember(Ai.ver.value) { Ai.ready(c) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
-        // 顶部：图标 + 「我的」+ 一句应用名（不放版本号）
+        // 顶部：「我的」+ 一句应用名（不放版本号、不放图标）
         Row(Modifier.padding(top = 18.dp, start = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(tr("我的"), fontSize = 34.sp, fontWeight = FontWeight.Bold, color = C.Ink, letterSpacing = (-0.5).sp)
                 Text(tr("知时 AI"), fontSize = 13.sp, color = C.Soft, modifier = Modifier.padding(top = 2.dp))
             }
-            AppIcon(44.dp)
         }
 
         MeGroup(tr("课表")) {
