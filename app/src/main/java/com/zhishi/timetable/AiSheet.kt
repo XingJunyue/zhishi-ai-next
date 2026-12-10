@@ -282,8 +282,8 @@ fun SparkleIcon(tint: Color, filled: Boolean, modifier: Modifier = Modifier) {
 }
 
 // ======================================================================
-// AI 助手的界面：「Ivory Tide」——象牙纸底、衬线字；next-18 起底部的光换成「渐变呼吸」（GemStyle.kt，参考 Gemini 设计）：
-// 蓝为主、红黄绿点缀，空闲慢呼吸、在听收成蓝 + 跟音量的涟漪、在想内部颜色游动；主按钮是蓝色实心圆。正中间一枚半透明胶囊：＋（识别截图）、墨色主按钮（说话 / 发送 / 停）、✕。
+// AI 助手的界面：「Ivory Tide」——象牙纸底、衬线字（首页 / 按钮 = next-17 的样子）；next-19 起背后是全屏动效 GemAura（GemStyle.kt）：
+// 四周波浪走马灯光边 + 底部粒子波浪，空闲平静、在听跟音量、在想更活跃。正中间一枚半透明胶囊：＋（识别截图）、墨色主按钮（说话 / 发送 / 停）、✕。
 // ======================================================================
 
 /** Ivory Tide 的配色（浅 / 深）。 */
@@ -364,7 +364,7 @@ fun AiScreen(edge: Boolean, onBack: (() -> Unit)?, onClose: () -> Unit) {
 
     val tide = when { AiChat.busy.value != null -> Tide.THINK; Voice.active -> Tide.LISTEN; else -> Tide.IDLE }
     Box(Modifier.fillMaxSize().background(Ivory.paper).pointerInput(Unit) { detectTapGestures { } }) {
-        GemGlow(tide, Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(if (tide == Tide.IDLE) 0.42f else 0.55f))
+        GemAura(tide, edge, Modifier.matchParentSize())   // 全屏动效：四周波浪光边 + 底部粒子波浪（GemStyle.kt），在内容后面、不接触摸
         Column(Modifier.fillMaxSize().then(if (edge) Modifier.statusBarsPadding() else Modifier).imePadding()) {
             AiHeader(items.isNotEmpty(), onBack, onClose)
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(start = 26.dp, end = 26.dp, top = 6.dp, bottom = 12.dp)) {
@@ -376,7 +376,7 @@ fun AiScreen(edge: Boolean, onBack: (() -> Unit)?, onClose: () -> Unit) {
             AiTip()
             AiChat.toast.value?.let { t -> ToastLine(t) }
             AiChat.replyTo.value?.let { r -> AiChat.quoteOf(r)?.let { q -> ReplyBar(q) { AiChat.replyTo.value = null } } }
-            TypeLine(input, ready, active = tide != Tide.IDLE) { input = it }
+            TypeLine(input, ready) { input = it }
             Caption(input, ready)
             TideCapsule(input, edge, onAttach = { attach() }, onSend = { send(input) }, onClose = onClose)
         }
@@ -418,12 +418,7 @@ private fun IdlePrompts(ready: Boolean, onPick: (String, Boolean) -> Unit, onSho
     val todo = AiChat.from.value == "todo"
     val prompts = if (todo) listOf(tr("今天有哪些待办要做？") to true, tr("这周有哪些待办快到期了？") to true, tr("把最近要交的待办置顶") to true, tr("加个待办：") to false)
         else listOf(tr("明天有什么课？") to true, tr("这周有哪些待办快到期了？") to true, tr("加一节课：") to false)
-    Column(Modifier.fillMaxWidth().padding(top = 28.dp)) {
-        // 问候：自己画的「新月圆」头像 + 实心蓝的「知时 AI」（参考 Gemini：问候语用主色蓝，不用彩虹）
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 14.dp)) {
-            GemAvatar(Modifier.size(30.dp))
-            Text(tr("知时 AI"), fontFamily = Ivory.serif, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, color = Gem.text, modifier = Modifier.padding(start = 12.dp))
-        }
+    Column(Modifier.fillMaxWidth().padding(top = 36.dp)) {
         for ((t, go) in prompts) Text(t.trimEnd('：', ':') + if (go) "" else "…", fontFamily = Ivory.serif, fontSize = 24.sp, lineHeight = 32.sp, color = Ivory.ink,
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onPick(t, go) }.padding(vertical = 9.dp))
         if (!todo) Text(tr("识别一张课表截图"), fontFamily = Ivory.serif, fontSize = 24.sp, lineHeight = 32.sp, color = Ivory.ink,
@@ -434,13 +429,11 @@ private fun IdlePrompts(ready: Boolean, onPick: (String, Boolean) -> Unit, onSho
     }
 }
 
-/** 正在想：头像 + 一行淡淡的衬线字，上面一道有方向的蓝色光带从左扫到右（GemStyle.gemShimmer）。 */
+/** 正在想：一行淡淡的衬线字 + 三个慢慢闪的点。 */
 @Composable
 private fun ThinkingLine(t: String) {
-    Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        GemAvatar(Modifier.size(18.dp))
-        Text(t, fontFamily = Ivory.serif, fontSize = 18.sp, color = Ivory.faint, modifier = Modifier.padding(start = 10.dp).gemShimmer(Ivory.faint))
-    }
+    val a = rememberInfiniteTransition(label = "think").animateFloat(0.3f, 1f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "a")
+    Text(t, fontFamily = Ivory.serif, fontSize = 18.sp, color = Ivory.faint, modifier = Modifier.padding(top = 14.dp).graphicsLayer { alpha = a.value })
 }
 
 /** 正在说的话：大号衬线，已经认出来的字是墨色，后面一个淡淡的「…」。 */
@@ -470,7 +463,7 @@ private fun ToastLine(t: String) {
 
 /** 打字的一行：衬线输入框 + 一道细线（随时都能打字，和说话一样不自动发送；点主按钮发送）。 */
 @Composable
-private fun TypeLine(input: String, ready: Boolean, active: Boolean, onChange: (String) -> Unit) {
+private fun TypeLine(input: String, ready: Boolean, onChange: (String) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 2.dp)) {
         Box(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
             if (input.isEmpty()) Text(if (ready) tr("也可以在这里打字") else tr("先在「设置」里填好 AI 接口"), fontFamily = Ivory.serif, fontSize = 17.sp, color = Ivory.faint, maxLines = 1)
@@ -478,7 +471,7 @@ private fun TypeLine(input: String, ready: Boolean, active: Boolean, onChange: (
                 textStyle = TextStyle(fontFamily = Ivory.serif, fontSize = 17.sp, lineHeight = 25.sp, color = Ivory.ink),
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = "ai-input" })
         }
-        Box(Modifier.fillMaxWidth().height(if (active) 1.5.dp else 1.dp).gemUnderline(active, C.dark))
+        Box(Modifier.fillMaxWidth().height(0.8.dp).background(Ivory.hair))
     }
 }
 
@@ -536,9 +529,10 @@ private fun CentreButton(input: String, onSend: () -> Unit) {
     val busy = AiChat.busy.value != null
     val rec = Voice.recording.value
     val mode = when { busy -> 2; rec || Voice.finishing.value -> 1; input.isNotBlank() -> 3; else -> 0 }   // 0 麦克风 1 在听 2 在想 3 发送
+    val pulse = rememberInfiniteTransition(label = "mic").animateFloat(1f, 1.07f, infiniteRepeatable(tween(560), RepeatMode.Reverse), label = "p")
     Box(Modifier.size(66.dp).semantics { contentDescription = if (mode == 3) tr("发送") else tr("按住说话") }
-        .graphicsLayer { val k = if (rec) 1f + 0.08f * Voice.level.floatValue else 1f; scaleX = k; scaleY = k }   // 跟着说话音量轻轻放大
-        .clip(CircleShape).then(if (Voice.armed.value) Modifier.background(Gem.c(GemSpec.RED)) else Modifier.background(Gem.button()))
+        .graphicsLayer { val k = if (rec) pulse.value else 1f; scaleX = k; scaleY = k }
+        .clip(CircleShape).background(if (Voice.armed.value) Ivory.BLUSH else Ivory.button)
         .pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -592,10 +586,10 @@ private fun CentreButton(input: String, onSend: () -> Unit) {
             }
         }, contentAlignment = Alignment.Center) {
         when (mode) {
-            1 -> Box(Modifier.size(18.dp).clip(RoundedCornerShape(4.dp)).background(Color.White))
-            2 -> CircularProgressIndicator(Modifier.size(22.dp), color = Color.White, strokeWidth = 2.dp)
-            3 -> ArrowUpGlyph(Color.White)
-            else -> WaveGlyph(Color.White)
+            1 -> Box(Modifier.size(18.dp).clip(RoundedCornerShape(4.dp)).background(Ivory.onButton))
+            2 -> CircularProgressIndicator(Modifier.size(22.dp), color = Ivory.onButton, strokeWidth = 2.dp)
+            3 -> ArrowUpGlyph(Ivory.onButton)
+            else -> WaveGlyph(Ivory.onButton)
         }
     }
     when (Voice.dialog.value) {
@@ -687,10 +681,7 @@ private fun ChatRow(it: ChatItem, onRetry: () -> Unit, onReply: (ChatItem) -> Un
             }
         }
         is ChatItem.Bot -> Replyable({ onReply(it) }, it.text, onCopy) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                GemAvatar(Modifier.padding(top = 6.dp).size(16.dp))
-                Text(it.text, fontFamily = Ivory.serif, fontSize = 19.sp, lineHeight = 29.sp, color = Ivory.reply, modifier = Modifier.weight(1f).padding(start = 10.dp))
-            }
+            Text(it.text, fontFamily = Ivory.serif, fontSize = 19.sp, lineHeight = 29.sp, color = Ivory.reply, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
         }
         is ChatItem.Info -> Text(it.text, fontFamily = Ivory.serif, fontSize = 15.sp, color = Ivory.faint, lineHeight = 22.sp, modifier = Modifier.padding(vertical = 6.dp))
         is ChatItem.Error -> Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {

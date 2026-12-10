@@ -3,174 +3,270 @@ package com.zhishi.timetable
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.EaseInOut
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import kotlin.math.cos
-import kotlin.math.sin
 
 // ======================================================================
-// AI 助手的「渐变呼吸」样式（next-18，参考 Gemini 的视觉设计：只借配色思路和动效节奏，
-// 不用 Google 的标志、星形图标或任何素材；头像是自己画的「新月圆」）。
-// - 蓝是主色（亮蓝，变浅时偏青）；红 / 黄 / 绿只是点缀。浅色调按色相偏移（红 → 暖粉、蓝 → 青），不是直接掺白。
-// - 光晕柔和、半透明、多层圆形渐变：空闲时很淡、2.5 秒慢呼吸；开始听时先出现四色，1.4 秒内收成以蓝为主；
-//   在听时一圈圈径向涟漪向外扩散，大小跟着麦克风音量（RMS）；在想时光晕里有几团颜色慢慢游动（内部活动）。
-// - 「正在想」的字上有一道有方向的光带：前沿锐利、接近不透明，往后拖尾渐散，从左扫到右，停一下再来。
-// - 系统「去除动画」时全部静止；深色模式压低光晕透明度。API 31+ 加 RenderEffect 模糊，更老的只画径向渐变。
-// 纯数值部分（GemSpec）有单测 GemStyleTest。
+// AI 助手的全屏动效（next-19，用户给的 Gemini 全屏光效录屏只当动效参考；不用 Google 的标志、图标或任何素材，
+// 界面布局和按钮还是我们自己的「Ivory Tide」）：
+// 1. 四周的「波浪走马灯」光边 GemEdge：沿屏幕四边（圆角跟屏幕一样）的一圈光，往里的厚度被几层不同颜色、
+//    不同速度的正弦波调制，偶尔有鼓包伸得更深，颜色一直绕着边走；蓝为主，红黄绿明显可见。API 33+ 用 AGSL
+//    着色器（到圆角矩形的距离 + 周长坐标上的波），更老的 / 着色器失败时用 Canvas 画波浪内边的路径 + 扫描渐变。
+// 2. 底部的粒子波浪 GemParticles：288 个发光小点排成 6 道流动的波（屏幕下 46%，往上渐隐），
+//    振幅 / 亮度跟能量走：空闲平静，在听跟麦克风音量（Voice.level），在想更活跃。
+// 两者都画在内容后面、不接触摸；只在 AI 面板打开且 App 在前台时逐帧动（withFrameNanos），关了就停。
+// 系统「去除动画」时只画一圈静止的渐变边、不画粒子。纯数值在 GemSpec（单测 GemStyleTest）。
 // ======================================================================
 
 object Gem {
     fun c(v: Long) = Color(v.toInt())
-    val blue = c(GemSpec.BLUE)
-    val blueLight = c(GemSpec.BLUE_LIGHT)
-    val cyan = c(GemSpec.CYAN)
-    /** 问候语等文字的实心蓝（深色模式用浅一点的蓝）。 */
-    val text get() = if (C.dark) c(GemSpec.BLUE_DARK_MODE) else blue
-    /** 主按钮：实心蓝，左上一点青的亮（不是彩虹）。 */
-    fun button(): Brush = Brush.linearGradient(listOf(blueLight, blue), start = Offset.Zero, end = Offset(180f, 180f))
+    val blue get() = c(GemSpec.BLUE)
+    val vivid get() = c(GemSpec.BLUE_VIVID)
+    val cyan get() = c(GemSpec.CYAN)
+    val red get() = c(GemSpec.RED)
+    val yellow get() = c(GemSpec.YELLOW)
+    val green get() = c(GemSpec.GREEN)
+    /** 粒子颜色序号（GemSpec.particle 的 out[4]）。 */
+    val dots get() = arrayOf(blue, cyan, vivid, red, yellow, green)
 
     fun reducedMotion(c: Context): Boolean = GemSpec.reduced(
         runCatching { Settings.Global.getFloat(c.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) }.getOrDefault(1f))
+
+    /** 着色器出过一次错就本进程不再用（退回 Canvas）。 */
+    @Volatile var shaderBroken = false
+
+    const val EDGE_SRC = """
+uniform float2 size;
+uniform float t;
+uniform float radius;
+uniform float band;
+uniform float energy;
+uniform float maxD;
+uniform float gain;
+uniform half4 cBlue;
+uniform half4 cVivid;
+uniform half4 cCyan;
+uniform half4 cRed;
+uniform half4 cYellow;
+uniform half4 cGreen;
+const float TAU = 6.2831853;
+
+float perim(float2 p) {
+  // 周长坐标：投到一个圆角半径 R0（> 光带最深处）的圆角矩形上，按弧长算 —— 光带里处处连续，没有对角线接缝
+  float R0 = min(maxD + 1.0, min(size.x, size.y) * 0.5 - 1.0);
+  float2 q = clamp(p, float2(R0), size - float2(R0));
+  float2 d = p - q;
+  float Lw = size.x - 2.0 * R0; float Lh = size.y - 2.0 * R0; float qa = 1.5707963 * R0;
+  float s;
+  if (d.x == 0.0 && d.y <= 0.0) { s = p.x - R0; }
+  else if (d.x > 0.0 && d.y == 0.0) { s = Lw + qa + (p.y - R0); }
+  else if (d.x == 0.0 && d.y > 0.0) { s = 2.0 * qa + Lw + Lh + (size.x - R0 - p.x); }
+  else if (d.x < 0.0 && d.y == 0.0) { s = 3.0 * qa + 2.0 * Lw + Lh + (size.y - R0 - p.y); }
+  else {
+    float a = atan(d.x, -d.y);            // 从「上」顺时针的角
+    if (a < 0.0) a += 6.2831853;
+    if (a <= 1.5707963) s = Lw + a * R0;
+    else if (a <= 3.1415927) s = Lw + Lh + qa + (a - 1.5707963) * R0;
+    else if (a <= 4.712389) s = 2.0 * Lw + Lh + 2.0 * qa + (a - 3.1415927) * R0;
+    else s = 2.0 * Lw + 2.0 * Lh + 3.0 * qa + (a - 4.712389) * R0;
+  }
+  return fract(s / (2.0 * (Lw + Lh) + 4.0 * qa));
+}
+float sdRR(float2 p) {
+  float2 h = size * 0.5;
+  float2 q = abs(p - h) - (h - radius);
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+}
+float wv(float x, float k1, float s1, float k2, float s2, float ph) {
+  return 0.5 + 0.3 * sin(TAU * (k1 * x + s1 * t) + ph) + 0.2 * sin(TAU * (k2 * x - s2 * t) + ph * 1.7);
+}
+half4 pal(float q) {
+  float f = fract(q) * 4.0;
+  if (f < 1.0) return mix(cBlue, cRed, smoothstep(0.0, 1.0, f));
+  if (f < 2.0) return mix(cRed, cYellow, smoothstep(1.0, 2.0, f));
+  if (f < 3.0) return mix(cYellow, cGreen, smoothstep(2.0, 3.0, f));
+  return mix(cGreen, cBlue, smoothstep(3.0, 4.0, f));
+}
+half4 main(float2 p) {
+  float sd = sdRR(p);
+  if (sd > 0.5) return half4(0.0);
+  float depth = max(-sd, 0.0);
+  if (depth > maxD) return half4(0.0);
+  float x = perim(p);
+  float e = energy;
+  float bul1 = pow(max(0.0, sin(TAU * (2.0 * x - 0.05 * t))), 8.0) * (0.6 + 1.6 * e);
+  float bul2 = pow(max(0.0, sin(TAU * (3.0 * x + 0.037 * t) + 1.3)), 10.0) * (0.4 + 1.2 * e);
+  float th1 = band * (0.55 + 0.45 * e) * (wv(x, 5.0, 0.11, 9.0, 0.07, 0.0) + bul1);
+  float th2 = band * (0.50 + 0.45 * e) * (wv(x, 7.0, -0.09, 4.0, 0.13, 2.1) + bul2);
+  float th3 = band * (0.40 + 0.40 * e) * wv(x, 11.0, 0.15, 6.0, -0.10, 4.2);
+  float a1 = exp(-depth / max(th1, 1.0) * 2.0);
+  float a2 = exp(-depth / max(th2, 1.0) * 2.0) * 0.75;
+  float a3 = exp(-depth / max(th3, 1.0) * 2.0) * 0.7;
+  float rim = exp(-depth / max(band * 0.09, 1.0)) * 0.7;
+  half4 c1 = mix(cVivid, cCyan, 0.5 + 0.5 * sin(TAU * (2.0 * x + 0.06 * t)));
+  half4 c2 = pal(x + 0.07 * t);
+  half4 c3 = pal(0.5 - x + 0.09 * t);
+  half4 c4 = pal(x * 2.0 + 0.05 * t);
+  // 由里往外一层层「盖上去」（预乘 alpha 的 over）：底下是蓝青主层，上面红黄绿两层，最外是细亮边；不做平均，颜色不发灰
+  half3 col = c1.rgb * a1; float A = a1;
+  col = c2.rgb * a2 + col * (1.0 - a2); A = a2 + A * (1.0 - a2);
+  col = c3.rgb * a3 + col * (1.0 - a3); A = a3 + A * (1.0 - a3);
+  col = c4.rgb * rim + col * (1.0 - rim); A = rim + A * (1.0 - rim);
+  float k = gain * (1.0 - smoothstep(maxD * 0.4, maxD, depth));
+  col *= k; A *= k;
+  return half4(col, A);
+}
+"""
 }
 
-private fun Tide.mode() = when (this) { Tide.IDLE -> GemSpec.Mode.IDLE; Tide.LISTEN -> GemSpec.Mode.LISTEN; Tide.THINK -> GemSpec.Mode.THINK }
-
-/** 一团柔和的圆形渐变（中心 col，边缘透明）。 */
-private fun DrawScope.blob(col: Color, center: Offset, radius: Float, a: Float) {
-    if (a <= 0.003f || radius <= 0f) return
-    drawCircle(Brush.radialGradient(0f to col.copy(alpha = a), 0.45f to col.copy(alpha = a * 0.55f), 1f to col.copy(alpha = 0f),
-        center = center, radius = radius), radius, center)
-}
+internal fun Tide.mode() = when (this) { Tide.IDLE -> GemSpec.Mode.IDLE; Tide.LISTEN -> GemSpec.Mode.LISTEN; Tide.THINK -> GemSpec.Mode.THINK }
 
 /**
- * 底部光晕（盖在输入栏 / 主按钮后面）。多层圆形渐变：蓝为主、青为亮部，红黄绿点缀；
- * 空闲慢呼吸，在听收成蓝 + 跟音量的径向涟漪，在想内部颜色团游动。动画值都在绘制阶段读，不触发重组。
+ * AI 面板的全屏动效层：放在内容后面、铺满。edge = 面板盖住整个窗口（用屏幕圆角）。
+ * 自己逐帧动：只在组合里（面板打开）且 App 在前台时；去除动画时静止。
  */
 @Composable
-internal fun GemGlow(tide: Tide, modifier: Modifier) {
-    val mode = tide.mode()
+internal fun GemAura(tide: Tide, edge: Boolean, modifier: Modifier) {
     val ctx = LocalContext.current
-    val moving = GemSpec.animate(Gem.reducedMotion(ctx))
-    val settle = remember { Animatable(1f) }
-    LaunchedEffect(mode, moving) {
-        if (mode == GemSpec.Mode.LISTEN && moving) { settle.snapTo(0f); settle.animateTo(1f, tween(GemSpec.SETTLE_MS, easing = EaseInOut)) }
-        else settle.snapTo(1f)
+    val moving = remember { GemSpec.animate(Gem.reducedMotion(ctx)) }
+    val time = remember { mutableFloatStateOf(0f) }
+    val energy = remember { mutableFloatStateOf(GemSpec.energyTarget(tide.mode(), 0f)) }
+    val tideNow by rememberUpdatedState(tide)
+    // 前台才动
+    val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    var resumed by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) }
+    DisposableEffect(owner) {
+        val o = androidx.lifecycle.LifecycleEventObserver { _, _ -> resumed = owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) }
+        owner.lifecycle.addObserver(o)
+        onDispose { owner.lifecycle.removeObserver(o) }
     }
-    val still = remember { mutableFloatStateOf(0.5f) }
-    val zero = remember { mutableFloatStateOf(0f) }
-    val breath: State<Float>; val ripple: State<Float>; val drift: State<Float>
-    if (moving) {
-        val t = rememberInfiniteTransition(label = "gem")
-        breath = t.animateFloat(0f, 1f, infiniteRepeatable(tween(GemSpec.BREATH_MS / 2, easing = EaseInOut), RepeatMode.Reverse), label = "b")
-        ripple = t.animateFloat(0f, 1f, infiniteRepeatable(tween(GemSpec.RIPPLE_MS, easing = LinearEasing)), label = "r")
-        drift = t.animateFloat(0f, 1f, infiniteRepeatable(tween(GemSpec.DRIFT_MS, easing = LinearEasing)), label = "d")
-    } else { breath = still; ripple = zero; drift = zero }
-    val level = Voice.level
-    val dark = C.dark
-    val blurPx = with(LocalDensity.current) { 22.dp.toPx() }
-    val blur = GemSpec.canBlur(Build.VERSION.SDK_INT)
-    Box(modifier.graphicsLayer {
-        alpha = GemSpec.glowAlpha(dark, mode) * GemSpec.breath(breath.value, mode)
-        if (blur) renderEffect = BlurEffect(blurPx, blurPx, TileMode.Decal)
-    }) {
-        Canvas(Modifier.matchParentSize()) {
-            val w = size.width; val h = size.height
-            val base = Offset(w / 2f, h * 0.86f)          // 主按钮附近
-            val lv = if (mode == GemSpec.Mode.LISTEN) level.floatValue else 0f
-            val s = GemSpec.scaleFor(lv)
-            val r = minOf(w * 0.62f, h * 0.95f) * s
-            val hint = GemSpec.hintWeight(mode, settle.value)
-            // 1) 底层：蓝的大光（青色亮心）
-            blob(Gem.blue, base, r, 0.85f)
-            blob(Gem.cyan, base + Offset(0f, h * 0.04f), r * 0.55f, 0.55f)
-            // 2) 点缀：红（暖粉）/ 黄 / 绿，左中右三团；在想时在里面慢慢游
-            val d = drift.value * 2f * Math.PI.toFloat()
-            val wob = if (mode == GemSpec.Mode.THINK) 1f else 0.25f
-            fun at(k: Float, phase: Float) = base + Offset(w * k + cos(d + phase) * w * 0.10f * wob, -h * 0.18f + sin(d * 1.3f + phase) * h * 0.10f * wob)
-            blob(Gem.c(GemSpec.RED_LIGHT), at(-0.24f, 0f), r * 0.42f, hint * 0.9f)
-            blob(Gem.c(GemSpec.YELLOW_LIGHT), at(0f, 2.1f), r * 0.34f, hint * 0.7f)
-            blob(Gem.c(GemSpec.GREEN_LIGHT), at(0.24f, 4.2f), r * 0.40f, hint * 0.85f)
-            if (mode == GemSpec.Mode.THINK) blob(Gem.blueLight, at(0f, 1.0f) + Offset(0f, -h * 0.08f), r * 0.5f, 0.45f)
-            // 3) 在听：两圈错开的径向涟漪向外扩散，半径和亮度跟音量
-            if (mode == GemSpec.Mode.LISTEN) for (k in 0..1) {
-                val p = (ripple.value + k * 0.5f) % 1f
-                val rr = r * (0.35f + 0.75f * p)
-                val a = (1f - p) * (0.35f + 0.65f * lv)
-                drawCircle(Brush.radialGradient(0f to Color.Transparent, 0.72f to Gem.blueLight.copy(alpha = 0f),
-                    0.88f to Gem.blueLight.copy(alpha = a * 0.6f), 1f to Gem.cyan.copy(alpha = 0f), center = base, radius = rr), rr, base)
+    if (moving) LaunchedEffect(resumed) {
+        if (!resumed) return@LaunchedEffect
+        var last = withFrameNanos { it }
+        val start = last - (time.floatValue * 1e9f).toLong()
+        while (true) {
+            withFrameNanos { now ->
+                val dt = (now - last) / 1e9f; last = now
+                time.floatValue = (now - start) / 1e9f
+                energy.floatValue = GemSpec.approach(energy.floatValue, GemSpec.energyTarget(tideNow.mode(), Voice.level.floatValue), dt)
             }
+        }
+    }
+    val view = LocalView.current
+    val cornerPx = remember(view, edge) {
+        if (!edge) null
+        else if (Build.VERSION.SDK_INT >= 31) runCatching {
+            view.rootWindowInsets?.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT)?.radius?.toFloat()?.takeIf { it > 0f }
+        }.getOrNull() else null
+    }
+    val shader = remember {
+        if (Build.VERSION.SDK_INT >= 33 && !Gem.shaderBroken) runCatching { android.graphics.RuntimeShader(Gem.EDGE_SRC) }
+            .onFailure { Gem.shaderBroken = true; Log.w("ZhishiGem", "edge shader", it) }.getOrNull() else null
+    }
+    val pt = remember { FloatArray(5) }
+    val dark = C.dark
+    Box(modifier) {
+        // 粒子波浪（去除动画时不画）
+        if (moving) Canvas(Modifier.fillMaxSize()) {
+            val t = time.floatValue; val e = energy.floatValue
+            val top = size.height * (1f - GemSpec.PARTICLE_AREA); val ah = size.height * GemSpec.PARTICLE_AREA
+            val ga = GemSpec.particleAlpha(dark, e); val r0 = 1.6.dp.toPx()
+            val cols = Gem.dots
+            for (i in 0 until GemSpec.PARTICLES) {
+                GemSpec.particle(i, t, e, pt)
+                val a = ga * pt[2]; if (a < 0.01f) continue
+                val c = cols[pt[4].toInt().coerceIn(0, cols.size - 1)]
+                val o = Offset(pt[0] * size.width, top + pt[1] * ah); val r = r0 * pt[3]
+                drawCircle(c.copy(alpha = a * 0.22f), r * 3.2f, o)
+                drawCircle(c.copy(alpha = a), r, o)
+            }
+        }
+        // 四周波浪光边
+        Canvas(Modifier.fillMaxSize()) {
+            val t = if (moving) time.floatValue else 0f
+            val e = if (moving) energy.floatValue else 0.3f
+            val corner = cornerPx ?: (if (edge) 36.dp else 20.dp).toPx()
+            val band = 30.dp.toPx()
+            val gain = GemSpec.edgeAlpha(dark, e)
+            if (Build.VERSION.SDK_INT >= 33 && shader != null && !Gem.shaderBroken) {
+                val ok = runCatching {
+                    shader.setFloatUniform("size", size.width, size.height)
+                    shader.setFloatUniform("t", t)
+                    shader.setFloatUniform("radius", corner.coerceAtMost(minOf(size.width, size.height) / 2f))
+                    shader.setFloatUniform("band", band)
+                    shader.setFloatUniform("energy", e)
+                    val maxD = band * 5f
+                    shader.setFloatUniform("maxD", maxD)
+                    shader.setFloatUniform("gain", gain)
+                    fun col(n: String, c: Color) = shader.setFloatUniform(n, c.red, c.green, c.blue, 1f)
+                    col("cBlue", Gem.blue); col("cVivid", Gem.vivid); col("cCyan", Gem.cyan)
+                    col("cRed", Gem.red); col("cYellow", Gem.yellow); col("cGreen", Gem.green)
+                    val b = ShaderBrush(shader)
+                    // 只画四条边带（中间不跑着色器）
+                    val d = minOf(maxD, size.height / 2f, size.width / 2f)
+                    drawRect(b, Offset.Zero, Size(size.width, d))
+                    drawRect(b, Offset(0f, size.height - d), Size(size.width, d))
+                    drawRect(b, Offset(0f, d), Size(d, size.height - 2 * d))
+                    drawRect(b, Offset(size.width - d, d), Size(d, size.height - 2 * d))
+                }.onFailure { Gem.shaderBroken = true; Log.w("ZhishiGem", "edge draw", it) }.isSuccess
+                if (ok) return@Canvas
+            }
+            edgeFallback(t, e, corner, band, gain)
         }
     }
 }
 
-/**
- * 「正在想」的光带：文字本身是淡色，上面一道蓝色光带从左到右扫过——前沿锐利、接近不透明，往后渐散，
- * 扫完停一下再来。去除动画时不扫，整行是实心蓝。
- */
-@Composable
-fun Modifier.gemShimmer(base: Color): Modifier {
-    val moving = GemSpec.animate(Gem.reducedMotion(LocalContext.current))
-    val t: State<Float> = if (moving) rememberInfiniteTransition(label = "sweep").animateFloat(0f, 1f,
-        infiniteRepeatable(tween(GemSpec.SWEEP_MS + GemSpec.PAUSE_MS, easing = LinearEasing)), label = "t")
-    else remember { mutableFloatStateOf(-1f) }
-    return this.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
-        drawContent()
-        if (t.value < 0f) { drawRect(Gem.text, blendMode = BlendMode.SrcIn); return@drawWithContent }
-        drawRect(base, blendMode = BlendMode.SrcIn)
-        val head = GemSpec.sweepHead(t.value) ?: return@drawWithContent
-        val w = size.width.coerceAtLeast(1f)
-        val x1 = head * w; val x0 = x1 - GemSpec.TAIL * w
-        drawRect(Brush.linearGradient(0f to Gem.cyan.copy(alpha = 0f), 0.55f to Gem.blueLight.copy(alpha = 0.45f), 0.97f to Gem.blue.copy(alpha = 0.95f),
-            0.999f to Gem.blue.copy(alpha = 0.95f), 1f to Color.Transparent, start = Offset(x0, 0f), end = Offset(x1, 0f)), blendMode = BlendMode.SrcAtop)
-    }
-}
-
-/** 输入栏下面的线：空闲是淡蓝细线，在听 / 在想时变成中间亮、两头淡的蓝光。 */
-fun Modifier.gemUnderline(active: Boolean, dark: Boolean): Modifier = this.drawWithContent {
-    val a = if (active) (if (dark) 0.75f else 0.9f) else (if (dark) 0.35f else 0.45f)
-    drawRect(Brush.horizontalGradient(0f to Gem.cyan.copy(alpha = a * 0.3f), 0.5f to Gem.blue.copy(alpha = a), 1f to Gem.cyan.copy(alpha = a * 0.3f)))
-}
-
-/**
- * AI 头像（自己画的，不是星形）：「新月圆」——一颗蓝色的圆（左上偏青的亮部），右上叠一个纸色小圆咬出一弯，
- * 边上一点极淡的暖色。
- */
-@Composable
-fun GemAvatar(modifier: Modifier) {
-    val paper = Ivory.paper
-    Canvas(modifier) {
-        val r = size.minDimension / 2f
-        val ctr = Offset(size.width / 2f, size.height / 2f)
-        drawCircle(Brush.radialGradient(listOf(Gem.cyan, Gem.blueLight, Gem.blue), center = ctr + Offset(-r * 0.4f, -r * 0.4f), radius = r * 1.7f), r, ctr)
-        drawCircle(Brush.radialGradient(listOf(Gem.c(GemSpec.RED_LIGHT).copy(alpha = 0.45f), Color.Transparent),
-            center = ctr + Offset(r * 0.1f, r * 0.45f), radius = r * 0.5f), r * 0.5f, ctr + Offset(r * 0.1f, r * 0.45f))
-        drawCircle(paper, r * 0.5f, Offset(ctr.x + r * 0.46f, ctr.y - r * 0.46f))
+/** 没有着色器时：三层「外边 = 圆角矩形、内边 = 正弦起伏」的环形路径，扫描渐变上色（颜色随时间绕圈走）。 */
+private fun DrawScope.edgeFallback(t: Float, e: Float, corner: Float, band: Float, gain: Float) {
+    val w = size.width; val h = size.height; val per = 2f * (w + h); val n = 160
+    val outer = Path().apply { addRoundRect(RoundRect(0f, 0f, w, h, CornerRadius(corner))) }
+    val rot = (t * 0.07f) % 1f
+    val pal = listOf(Gem.vivid, Gem.cyan, Gem.blue, Gem.red, Gem.yellow, Gem.green, Gem.blue, Gem.vivid)
+    val stops = pal.indices.map { i -> (((i.toFloat() / (pal.size - 1)) + rot) % 1f) to pal[i] }.sortedBy { it.first }
+    val brush = Brush.sweepGradient(*(listOf(0f to stops.last().second) + stops + listOf(1f to stops.first().second)).toTypedArray(), center = Offset(w / 2f, h / 2f))
+    for ((layer, k) in listOf(1f, 0.6f, 0.3f).withIndex()) {
+        val inner = Path()
+        for (j in 0..n) {
+            val x = j.toFloat() / n
+            val d = (band * GemSpec.edgeDepth(x, t + layer * 3.1f, e) * k).coerceAtLeast(2f) + corner * 0.15f
+            var s = x * per
+            val p: Offset = when {
+                s < w -> Offset(s, d)
+                s < w + h -> { s -= w; Offset(w - d, s) }
+                s < 2 * w + h -> { s -= w + h; Offset(w - s, h - d) }
+                else -> { s -= 2 * w + h; Offset(d, h - s) }
+            }
+            val q = Offset(p.x.coerceIn(d, w - d), p.y.coerceIn(d, h - d))
+            if (j == 0) inner.moveTo(q.x, q.y) else inner.lineTo(q.x, q.y)
+        }
+        inner.close()
+        val ring = Path().apply { fillType = PathFillType.EvenOdd; addPath(outer); addPath(inner) }
+        drawPath(ring, brush, alpha = gain * 0.33f)
     }
 }
