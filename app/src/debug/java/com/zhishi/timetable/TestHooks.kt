@@ -66,6 +66,10 @@ object TestHooks {
         // AI（冒烟测试接本机假的 OpenAI 兼容服务器 tools/fake_ai.py）：
         //  --es aifake http://127.0.0.1:8766  写进「AI 设置」（故意不带 /v1，测地址容错）；--es aivision 模型名（空 = 不单独设）
         i.getStringExtra("aifake")?.let { b -> Ai.save(c, AiSettings(b, "test-key", "fake-chat", i.getStringExtra("aivision") ?: "fake-vision")); Log.i("ZhishiTest", "AI configured $b") }
+        //  --es aiprofile 名字  再加一份供应商配置（不切换，只给截图用，不会真的发请求）；--es aiactivate 名字 切换到它；--es aiedit new|名字 打开编辑页
+        i.getStringExtra("aiprofile")?.let { n -> Ai.add(c, n, AiSettings("https://api.deepseek.com", "test-key-2", "deepseek-chat", "", "deepseek")); Log.i("ZhishiTest", "AI profiles ${Ai.profiles(c).size}") }
+        i.getStringExtra("aiactivate")?.let { n -> Ai.profiles(c).firstOrNull { it.name == n }?.let { Ai.activate(c, it.id) }; Log.i("ZhishiTest", "AI active ${Ai.active(c)?.name}") }
+        i.getStringExtra("aiedit")?.let { n -> AiProfilesUi.editing.value = if (n == "new") AiProfilesUi.NEW else Ai.profiles(c).firstOrNull { it.name == n }?.id ?: Ai.activeId(c) }
         if (i.getBooleanExtra("aireset", false)) AiChat.reset()
         //  --es airec 文件名  识别 app 专属目录里的截图，结果打到 logcat（AIREC OK / ROW / FAIL）
         i.getStringExtra("airec")?.let { name ->

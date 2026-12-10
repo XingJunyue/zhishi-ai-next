@@ -144,7 +144,7 @@ fun App() {
                     "me" -> MeScreen(onOpen = { screen = it })
                     "widget" -> Paged({ screen = "me" }, tr("小部件")) { WidgetScreen() }
                     "about" -> Paged({ screen = "me" }, tr("关于")) { AboutScreen() }
-                    "ai_settings" -> Paged({ screen = "me" }, tr("AI 设置")) { AiSettingsScreen() }
+                    "ai_settings" -> Paged({ if (AiProfilesUi.editing.value != null) AiProfilesUi.editing.value = null else screen = "me" }, tr("AI 设置")) { AiSettingsScreen() }
                     "ai_history" -> AiHistoryScreen(onBack = { screen = "me" }, onOpen = { Nav.sub = 0; screen = "ai_convo" })
                     "ai_convo" -> AiConvoScreen(onBack = { screen = "ai_history" })
                     "me_todo" -> Paged({ screen = "me" }, tr("提醒与通知")) { MeTodoScreen() }

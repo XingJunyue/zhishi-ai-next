@@ -131,9 +131,12 @@ adb shell input keyevent KEYCODE_BACK; sleep 1
 go table:0; shot 14-table-after-ai 3
 go ai_history; shot 15-ai-history 3
 go ai_convo:1; shot 16-ai-convo-page 3
+hook --es aiprofile "DeepSeek·备用"; sleep 1
 go ai_settings; shot 17-ai-settings 3
 adb shell input swipe 540 1800 540 300 400; shot 17-ai-settings-b 2
 adb shell input swipe 540 1800 540 300 400; shot 17-ai-settings-c 2
+hook --es aiedit "DeepSeek·备用"; shot 17-ai-profile-edit 3
+adb shell input keyevent KEYCODE_BACK; sleep 1
 hook --ez asrdialog true; shot 18-voice-dialog 3
 adb shell input keyevent KEYCODE_BACK; sleep 1
 hook --ez aisheet true --es asrpartial "周四的物理挪到周五" --ez asrarmed false; shot 19-ai-listening 3
@@ -204,6 +207,9 @@ go me; shot 23-dark-me 3
 hook --ez aisheet true; shot 24-dark-ai 3
 adb shell input keyevent KEYCODE_BACK; sleep 1
 go ai_history; shot 25-dark-history 3
+go ai_settings; shot 26-dark-ai-settings 3
+hook --es aiedit "DeepSeek·备用"; shot 26-dark-ai-profile-edit 3
+adb shell input keyevent KEYCODE_BACK; sleep 1
 hook --ei mode 1; sleep 1
 
 kill $FA 2>/dev/null

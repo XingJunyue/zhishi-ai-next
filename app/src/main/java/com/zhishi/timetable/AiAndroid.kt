@@ -54,7 +54,17 @@ object Ai {
     val ver = mutableStateOf(0)
     fun store(c: Context) = AiSettingsStore(PrefsKv(c), KeystoreCipher)
     fun settings(c: Context): AiSettings = store(c).load()
-    fun save(c: Context, s: AiSettings): Boolean { val r = store(c).save(s); OpenAiCompatClient.forget(); ver.value++; return r }
+    fun save(c: Context, s: AiSettings): Boolean { val r = store(c).save(s); changed(); return r }
+    /** 多个供应商配置（AiSettingsStore）：列表、当前那份、新建 / 修改、一键切换、删除。切换后下一次请求就用新的（AiChat 每次发送都重新取 Ai.client）。 */
+    fun profiles(c: Context): List<AiProfile> = store(c).profiles()
+    fun activeId(c: Context): String? = store(c).activeId()
+    fun active(c: Context): AiProfile? = store(c).active()
+    fun add(c: Context, name: String, s: AiSettings): Pair<AiProfile, Boolean> { val r = store(c).add(name, s); changed(); return r }
+    fun upsert(c: Context, p: AiProfile): Pair<AiProfile, Boolean> { val r = store(c).upsert(p); changed(); return r }
+    fun activate(c: Context, id: String): Boolean { val r = store(c).setActive(id); changed(); return r }
+    fun delete(c: Context, id: String): String? { val r = store(c).delete(id); changed(); return r }
+    fun clear(c: Context) { store(c).clear(); changed() }
+    private fun changed() { OpenAiCompatClient.forget(); ver.value++ }
     fun ready(c: Context) = override != null || settings(c).ready
     fun client(c: Context): AiClient = override ?: OpenAiCompatClient(settings(c))
     /** 单独设了看图模型没有（没设 = 用对话模型看图）。 */
