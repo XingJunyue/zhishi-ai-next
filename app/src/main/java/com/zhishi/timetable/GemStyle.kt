@@ -40,6 +40,9 @@ import androidx.compose.ui.unit.dp
 // 3. 四周的细亮光边：贴着屏幕边（圆角跟屏幕一样）一条清晰的亮线 + 往里的柔光，柔光厚度按正弦起伏；
 //    几乎全是蓝紫 / 长春花紫（中等饱和，亮线更接近白），只有一小段暖色（经玫瑰到琥珀）和一小段青沿边慢走。
 // 颜色全部由「色相 + 饱和度、明度满」算（GemSpec.hsv，偏粉彩 = 往白走，不往灰走），不做蓝和黄 / 绿的低透明度混合（会在象牙底上发灰发霉）。
+// 4. 在想：从顶上垂下一层很淡的粉彩（白底上明度高、不发灰），整层一个色相慢慢循环 蓝→青→绿→黄→粉→紫→蓝（约 8 秒一圈），
+//    到屏高约 45% 淡成底色；进出「在想」时淡入淡出。深色底上更淡。
+// 浅色模式整体偏粉彩、通透（参考 Gemini 白底录屏实测：饱和度约 0.35-0.5、明度满）。
 // 空闲平静（能量 0.2、走得慢），在听更强、跟麦克风音量（Voice.level），在想走得更快。
 // API 33+ 用 AGSL 着色器（只在底部 40% 和四条边带里跑）；更老的 / 着色器出错时用 Canvas：渐变光带 + drawPoints 点阵 + 渐变描边。
 // 都画在内容后面、不接触摸；只在 AI 面板打开且 App 在前台时逐帧动；系统「去除动画」时画一帧静止的。纯数值在 GemSpec（单测 GemStyleTest）。
@@ -61,6 +64,7 @@ uniform float radius;
 uniform float dark;
 uniform float maxD;
 uniform float gain;
+uniform float think;
 const float TAU = 6.2831853;
 
 float3 hsv(float h, float s, float v) {
@@ -104,9 +108,15 @@ half4 main(float2 p) {
   float inside = clamp(0.5 - sd, 0.0, 1.0);
   if (inside <= 0.0) return half4(0.0);
   half4 col = half4(0.0);
-  // ---- 底部发光波浪 + 半调点阵 ----
   float u = p.x / size.x;
   float yb = (size.y - p.y) / size.y;
+  // ---- 在想：从顶上垂下的一层粉彩，整层一个色相慢慢转（蓝→青→绿→黄→粉→紫→蓝），到屏高约 45% 淡没 ----
+  float yt = 1.0 - yb;
+  if (think > 0.001 && yt < 0.6) {
+    float wa = think * (dark > 0.5 ? 0.22 : 0.48) * exp(-max(yt - 0.1, 0.0) / 0.17) * (1.0 - 0.15 * u) * (1.0 - smoothstep(0.45, 0.6, yt));
+    col = half4(hsv(0.595 - t / 14.4 - 0.06 * (u - 0.5), dark > 0.5 ? 0.6 : 0.85, 1.0) * wa, wa);
+  }
+  // ---- 底部发光波浪 + 半调点阵 ----
   if (yb < 0.42) {
     float h = yb / max(crest(u), 0.02);
     float g = exp(-h * h * 1.1) * (0.88 + 0.12 * sin(TAU * (2.3 * u - 0.6 * yb + 0.13 * t)));
@@ -115,7 +125,8 @@ half4 main(float2 p) {
     float strip = exp(-(dd / 0.24) * (dd / 0.24)) * exp(-yb / 0.018);
     float hue = 0.695 + 0.03 * sin(TAU * (1.3 * u + 0.05 * t)) - 0.50 * strip;
     float fa = fill * (dark > 0.5 ? 0.9 : 0.92) * gain;
-    col = half4(hsv(hue, clamp(0.10 + 0.50 * fill * fill + 0.25 * strip, 0.0, 0.85), 1.0) * fa, fa);
+    float bs = dark > 0.5 ? 0.10 + 0.50 * fill * fill : 0.08 + 0.38 * fill * fill;
+    col = over(half4(hsv(hue, clamp(bs + 0.25 * strip, 0.0, 0.85), 1.0) * fa, fa), col);
     // 六角错位点阵：离最近的点心多远
     float pitch = 4.4 * dp; float ph = pitch * 0.866;
     float row = floor(p.y / ph); float xo = mod(row, 2.0) * 0.5 * pitch;
@@ -138,9 +149,9 @@ half4 main(float2 p) {
       - 0.17 * bump(s, 0.80 + 0.025 * t, 0.015);
     float fade = 1.0 - smoothstep(maxD * 0.6, maxD, depth);
     float ba = exp(-depth / max(th, 1.0)) * 0.55 * gain * fade;
-    col = over(half4(hsv(eh, dark > 0.5 ? 0.50 : 0.55, 1.0) * ba, ba), col);
+    col = over(half4(hsv(eh, dark > 0.5 ? 0.50 : 0.45, 1.0) * ba, ba), col);
     float ra = exp(-depth / (1.1 * dp)) * 0.95;
-    col = over(half4(hsv(eh, dark > 0.5 ? 0.25 : 0.45, 1.0) * ra, ra), col);
+    col = over(half4(hsv(eh, dark > 0.5 ? 0.25 : 0.35, 1.0) * ra, ra), col);
   }
   return col * inside;
 }
@@ -159,6 +170,7 @@ internal fun GemAura(tide: Tide, edge: Boolean, modifier: Modifier) {
     val moving = remember { GemSpec.animate(Gem.reducedMotion(ctx)) }
     val time = remember { mutableFloatStateOf(3f) }
     val energy = remember { mutableFloatStateOf(GemSpec.energyTarget(tide.mode(), 0f)) }
+    val think = remember { mutableFloatStateOf(if (tide == Tide.THINK) 1f else 0f) }
     val tideNow by rememberUpdatedState(tide)
     // 前台才动
     val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
@@ -179,6 +191,7 @@ internal fun GemAura(tide: Tide, edge: Boolean, modifier: Modifier) {
                 sp += (GemSpec.speed(m) - sp) * (1f - kotlin.math.exp(-3f * dt))
                 time.floatValue += dt * sp
                 energy.floatValue = GemSpec.approach(energy.floatValue, GemSpec.energyTarget(m, Voice.level.floatValue), dt)
+                think.floatValue = GemSpec.washFade(think.floatValue, m == GemSpec.Mode.THINK, dt)
             }
         }
     }
@@ -197,6 +210,7 @@ internal fun GemAura(tide: Tide, edge: Boolean, modifier: Modifier) {
     Canvas(modifier) {
         val t = time.floatValue
         val e = energy.floatValue
+        val th = if (moving) think.floatValue else if (tide == Tide.THINK) 1f else 0f
         val corner = (cornerPx ?: (if (edge) 36.dp else 20.dp).toPx()).coerceAtMost(minOf(size.width, size.height) / 2f)
         val gain = GemSpec.gain(dark, e)
         val maxD = minOf(GemSpec.EDGE_DP.dp.toPx(), size.width / 2f, size.height / 2f)
@@ -210,6 +224,7 @@ internal fun GemAura(tide: Tide, edge: Boolean, modifier: Modifier) {
                 shader.setFloatUniform("dark", if (dark) 1f else 0f)
                 shader.setFloatUniform("maxD", maxD)
                 shader.setFloatUniform("gain", gain)
+                shader.setFloatUniform("think", th)
                 val b = ShaderBrush(shader)
                 // 只在底部 40% 和上 / 左 / 右三条边带里跑（互不重叠）
                 val y0 = size.height * (1f - GemSpec.BOTTOM_AREA)
@@ -217,23 +232,31 @@ internal fun GemAura(tide: Tide, edge: Boolean, modifier: Modifier) {
                 drawRect(b, Offset.Zero, Size(size.width, maxD))
                 drawRect(b, Offset(0f, maxD), Size(maxD, y0 - maxD))
                 drawRect(b, Offset(size.width - maxD, maxD), Size(maxD, y0 - maxD))
+                // 在想时中间那块也跑（顶上那层粉彩）
+                if (th > 0.001f) drawRect(b, Offset(maxD, maxD), Size(size.width - 2 * maxD, y0 - maxD))
             }.onFailure { Gem.shaderBroken = true; Log.w("ZhishiGem", "shader draw", it) }.isSuccess
             if (ok) return@Canvas
         }
-        gemFallback(t, e, corner, gain, dark)
+        gemFallback(t, e, corner, gain, dark, th)
     }
 }
 
 /** 没有着色器时：渐变光带 + 底边一团纯色 + drawPoints 点阵 + 三层渐变描边。 */
-private fun DrawScope.gemFallback(t: Float, e: Float, corner: Float, gain: Float, dark: Boolean) {
+private fun DrawScope.gemFallback(t: Float, e: Float, corner: Float, gain: Float, dark: Boolean, think: Float) {
     val w = size.width; val h = size.height
     fun hc(hue: Float, s: Float, a: Float) = Color(GemSpec.argb(hue, s, 1f, a.coerceIn(0f, 1f)))
+    // 在想：顶上一层粉彩，整层一个色相慢慢转
+    if (think > 0.001f) {
+        val wh = GemSpec.washHue(0.5f, t); val ws = if (dark) 0.6f else 0.85f
+        drawRect(Brush.verticalGradient(*listOf(0f, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f).map { y -> y to hc(wh, ws, GemSpec.washAlpha(y, 0.4f, think, dark)) }.toTypedArray(),
+            startY = 0f, endY = h * 0.6f), Offset.Zero, Size(w, h * 0.6f))
+    }
     // 光带：整条宽的竖向渐变（顶上完全透明，没有硬边；起伏由点阵表现），高度跟最高的波峰走
     var crestMax = 0f
     for (j in 0..24) crestMax = maxOf(crestMax, GemSpec.crest(j / 24f, t, e))
     val hiTop = h - crestMax * 1.6f * h
     drawRect(Brush.verticalGradient(
-        0f to hc(0.695f, 0.1f, 0f), 0.5f to hc(0.695f, 0.22f, 0.35f * gain), 1f to hc(0.695f, 0.6f, 0.9f * gain), startY = hiTop, endY = h),
+        0f to hc(0.695f, 0.1f, 0f), 0.5f to hc(0.695f, if (dark) 0.22f else 0.17f, 0.35f * gain), 1f to hc(0.695f, if (dark) 0.6f else 0.46f, 0.9f * gain), startY = hiTop, endY = h),
         Offset(0f, hiTop), Size(w, h - hiTop))
     // 底边漂着的一团：黄 → 绿 → 青 → 透明（相邻两色都是纯色，不发灰）
     val bc = Offset(GemSpec.blobCenter(t) * w, h); val br = w * 0.12f
@@ -259,7 +282,7 @@ private fun DrawScope.gemFallback(t: Float, e: Float, corner: Float, gain: Float
         drawPoints(pts, PointMode.Points, c, strokeWidth = 2f * GemSpec.dotRadius(g, pitch / 1.4f), cap = StrokeCap.Round)
     }
     // 光边：扫描渐变（颜色按 GemSpec.edgeHue 沿边走），粗淡 → 细亮三层，往里收
-    val stops = (0..36).map { k -> val s = k / 36f; s to hc(GemSpec.edgeHue(s, t), if (dark) 0.4f else 0.55f, 1f) }
+    val stops = (0..36).map { k -> val s = k / 36f; s to hc(GemSpec.edgeHue(s, t), if (dark) 0.4f else 0.45f, 1f) }
     val sweep = Brush.sweepGradient(*stops.toTypedArray(), center = Offset(w / 2f, h / 2f))
     for ((sw, a) in listOf(18.dp.toPx() * (0.7f + 0.6f * e) to 0.16f * gain, 7.dp.toPx() to 0.3f * gain, 2.dp.toPx() to 0.9f)) {
         val i = sw / 2f

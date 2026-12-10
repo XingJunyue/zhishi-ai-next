@@ -110,7 +110,8 @@ class GemStyleTest {
         assertTrue(GemSpec.edgeSat(true, true) < GemSpec.edgeSat(false, true))
         // 底部主体薰衣草紫，往上淡成奶白，最底下中等饱和
         assertEquals(0.695f, GemSpec.bottomHue(GemSpec.blobCenter(3f) + 0.5f, 0.3f, 3f), 0.04f)
-        assertTrue(GemSpec.bottomSat(1f, 0f) in 0.5f..0.7f); assertTrue(GemSpec.bottomSat(0.3f, 0f) < 0.2f)
+        assertTrue(GemSpec.bottomSat(1f, 0f, dark = true) in 0.5f..0.7f); assertTrue(GemSpec.bottomSat(1f, 0f) in 0.35f..0.5f)
+        assertTrue(GemSpec.bottomSat(0.3f, 0f) < 0.2f)
         // 彩色条只在最底下：贴边走到黄绿，屏高 5% 处已经回到紫
         assertTrue(GemSpec.bottomHue(GemSpec.blobCenter(3f), 0f, 3f) < 0.25f)
         assertTrue(GemSpec.bottomHue(GemSpec.blobCenter(3f), 0.05f, 3f) > 0.6f)
@@ -118,7 +119,35 @@ class GemStyleTest {
         assertEquals(0xFF0000FF.toInt(), GemSpec.argb(2f / 3f, 1f, 1f))
     }
 
+    @Test fun thinkingWashCyclesPastelFromTop() {
+        val c = FloatArray(3)
+        // 顶上最浓（粉彩：叠到白底上饱和度 ≈0.4），往下淡，屏高 45% 处已很淡，60% 以下没有
+        val top = GemSpec.washAlpha(0.05f, 0.3f, 1f, false)
+        assertTrue(top in 0.35f..0.5f)
+        assertTrue(GemSpec.washAlpha(0.3f, 0.3f, 1f, false) < top * 0.5f)
+        assertTrue(GemSpec.washAlpha(0.45f, 0.3f, 1f, false) < 0.08f)
+        assertEquals(0f, GemSpec.washAlpha(0.6f, 0.3f, 1f, false), 1e-6f)
+        assertEquals(0f, GemSpec.washAlpha(0.05f, 0.3f, 0f, false), 1e-6f)
+        assertTrue(GemSpec.washAlpha(0.05f, 0.3f, 1f, true) < top)
+        // 叠在白底上：结果明度高、不发灰（最亮通道 >= 0.95，最暗通道 >= 0.5）
+        for (k in 0..200) {
+            GemSpec.hsv(GemSpec.washHue(0.5f, k * 0.1f), 0.85f, 1f, c)
+            val mixed = c.map { 1f - top + top * it }
+            assertTrue(mixed.max() >= 0.95f); assertTrue(mixed.min() >= 0.5f)
+        }
+        // 色相一圈：蓝 → 青 → 绿 → 黄 → 粉 → 紫，回到蓝
+        fun hue(t: Float) = GemSpec.washHue(0.5f, t).let { it - kotlin.math.floor(it) }
+        assertEquals(0.595f, hue(0f), 1e-4f); assertEquals(hue(0f), hue(GemSpec.WASH_PERIOD), 1e-4f)
+        val seen = (0..99).map { hue(it * GemSpec.WASH_PERIOD / 100f) }
+        for (r in listOf(0.45f..0.55f, 0.25f..0.4f, 0.12f..0.2f, 0.8f..0.95f, 0.7f..0.8f)) assertTrue(seen.any { it in r })
+        // 淡入淡出
+        assertTrue(GemSpec.washFade(0f, true, 0.05f) in 0.01f..0.2f); assertTrue(GemSpec.washFade(1f, false, 0.05f) < 1f)
+        var f = 0f; repeat(120) { f = GemSpec.washFade(f, true, 1f / 60) }; assertTrue(f > 0.95f)
+    }
+
     @Test fun shaderMatchesSpec() {
+        assertTrue(Gem.SRC.contains("think * (dark > 0.5 ? 0.22 : 0.48) * exp(-max(yt - 0.1, 0.0) / 0.17)"))
+        assertTrue(Gem.SRC.contains("0.595 - t / 14.4"))
         // 着色器和 GemSpec 用同一组常数
         assertTrue(Gem.SRC.contains("(0.10 + 0.06 * e) + (0.02 + 0.035 * e)"))
         assertTrue(Gem.SRC.contains("dp * (4.0 + 7.0 * (wv + bul)) * (0.7 + 0.6 * e)"))

@@ -79,8 +79,27 @@ object GemSpec {
     fun bottomHue(u: Float, yb: Float, t: Float): Float =
         0.695f + 0.03f * sin(TAU * (1.3f * u + 0.05f * t)) - 0.50f * bottomStrip(u, yb, t)
 
-    /** 底部光的饱和度：上面淡成奶白，只在最底下到中等（≈0.6，录屏实测 HSL 饱和 55-65%），彩色条再加一点。fill = glow。 */
-    fun bottomSat(fill: Float, strip: Float): Float = (0.10f + 0.50f * fill * fill + 0.25f * strip).coerceIn(0f, 0.85f)
+    /** 底部光的饱和度：上面淡成奶白，只在最底下到中等；浅色底更粉彩（≈0.46，白底录屏实测 0.35-0.5），深色底 ≈0.6。彩色条再加一点。fill = glow。 */
+    fun bottomSat(fill: Float, strip: Float, dark: Boolean = false): Float =
+        ((if (dark) 0.10f + 0.50f * fill * fill else 0.08f + 0.38f * fill * fill) + 0.25f * strip).coerceIn(0f, 0.85f)
+
+    // ---------------- 在想：顶上的粉彩 ----------------
+
+    /** 粉彩色相转一圈要多少动画时间（在想时时间流速 1.8 → 约 8 秒一圈）。 */
+    const val WASH_PERIOD = 14.4f
+
+    /** 顶上那层的色相：从蓝（0.595）往下走 蓝→青→绿→黄→粉→紫→蓝；横向只差一点。 */
+    fun washHue(u: Float, t: Float): Float = 0.595f - t / WASH_PERIOD - 0.06f * (u - 0.5f)
+
+    /** 顶上那层的不透明度（颜色饱和 0.85）：顶上 ≈0.48，往下指数淡，屏高 60% 处归零。yt = 离顶的高度 / 屏高，think 0..1 淡入淡出。 */
+    fun washAlpha(yt: Float, u: Float, think: Float, dark: Boolean): Float =
+        think.coerceIn(0f, 1f) * (if (dark) 0.22f else 0.48f) * exp(-max(yt - 0.1f, 0f) / 0.17f) * (1f - 0.15f * u) * (1f - ss(0.45f, 0.6f, yt))
+
+    /** 在想的粉彩淡入淡出（约 1.5 秒）。 */
+    fun washFade(cur: Float, on: Boolean, dt: Float): Float {
+        val target = if (on) 1f else 0f
+        return cur + (target - cur) * (1f - exp(-2f * dt.coerceIn(0f, 0.1f)))
+    }
 
     /** 点阵：六角错位格子里离 (x, y) 最近那个点的中心（像素）。 */
     fun dotCenter(x: Float, y: Float, pitch: Float, out: FloatArray) {
@@ -142,7 +161,7 @@ object GemSpec {
             0.17f * bump(s, 0.80f + 0.025f * t, 0.015f)
 
     /** 光边饱和度（柔光 / 亮线）：中等，亮线更接近白；深色底更淡。 */
-    fun edgeSat(dark: Boolean, line: Boolean): Float = if (line) (if (dark) 0.25f else 0.45f) else (if (dark) 0.50f else 0.55f)
+    fun edgeSat(dark: Boolean, line: Boolean): Float = if (line) (if (dark) 0.25f else 0.35f) else (if (dark) 0.50f else 0.45f)
 
     /** 整体强度：深色背景上同样的光更刺眼，稍压；能量越高越亮。 */
     fun gain(dark: Boolean, e: Float): Float = (if (dark) 0.9f else 1f) * (0.75f + 0.25f * e.coerceIn(0f, 1f))
