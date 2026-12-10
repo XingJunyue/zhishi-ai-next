@@ -10,19 +10,21 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-// AI 助手全屏动效（gem-v3：底部发光波浪 + 波浪里的半调点阵 + 四周细亮光边）的纯数值部分，界面在 GemStyle.kt，单测 GemStyleTest。
-// 着色器（Gem.SRC）里的波峰、光场、色相、光边厚度和这里是同一套公式（同样的常数），改一边要改另一边。
+// AI 助手全屏动效（星尘微光：底部 U 形冷色光晕 + 光晕里的细碎星尘 + 只在下半段的光边；在想时顶上粉彩）的纯数值部分，
+// 界面在 GemStyle.kt，单测 GemStyleTest。着色器（Gem.SRC）里的光晕、星尘、涌出曲线、光边和这里是同一套公式（同样的常数），改一边要改另一边。
 //
 // 颜色一律用「色相 → 满饱和」算（hsv），不在两种颜色之间做低透明度的线性混合：蓝和黄 / 绿混在象牙底上会发灰发霉。
 // 色相从蓝紫往绿 / 黄走时一定经过青，往红 / 黄走时经过品红、红、橙 —— 每一段都是纯色。
 
 /** 纯数值：能量、周长坐标、底部光场、色相、光边厚度、粒子、音量映射。不依赖 Android / Compose，方便单测。 */
 object GemSpec {
-    /** 主色（蓝），只给降级 / 单测参考；实际颜色由色相算。 */
+    /** 参考蓝（只给单测 / 降级参考；实际颜色由色相算）。 */
     const val BLUE = 0xFF4285F4L
 
-    /** 底部光波 + 点阵占屏幕下面多少（着色器只在这块和四条边带里跑）。 */
-    const val BOTTOM_AREA = 0.40f
+    /** 底部光晕 + 星尘占屏幕下面多少（着色器只在这块里跑；在想时另画顶上粉彩）。 */
+    const val BOTTOM_AREA = 0.42f
+    /** 光晕 / 星尘 / 光边的硬上限（离底 / 屏高）：再往上（屏幕中间）一点光都没有。 */
+    const val HALO_TOP = 0.40f
     /** 光边从边往里最多画多深（dp）。 */
     const val EDGE_DP = 44f
 
@@ -35,7 +37,7 @@ object GemSpec {
         Mode.THINK -> 0.8f
     }
 
-    /** 时间流速：在想的时候波走得更快（动画时间按这个倍数累加）。 */
+    /** 时间流速（动画时间按这个倍数累加）：星尘的慢速上浮、闪烁、光边呼吸都按它走。 */
     fun speed(mode: Mode): Float = when (mode) { Mode.IDLE -> 0.7f; Mode.LISTEN -> 1f; Mode.THINK -> 1.8f }
 
     /** 每帧往目标靠：起得快、落得慢。dt 秒。 */
@@ -48,38 +50,141 @@ object GemSpec {
     private fun fract(x: Float) = x - floor(x)
     private fun ss(a: Float, b: Float, x: Float): Float { val t = ((x - a) / (b - a)).coerceIn(0f, 1f); return t * t * (3 - 2 * t) }
 
-    // ---------------- 底部光波 ----------------
+    // ---------------- 涌出：打开面板 / 开始听时，光晕和星尘从最底边快速往上涌，到约 1/3 屏高明显减速 ----------------
 
-    /** 波峰高度（占屏高的比例，从底往上）。u = 横向 0..1，t 秒，e 能量。 */
-    fun crest(u: Float, t: Float, e: Float): Float =
-        (0.10f + 0.06f * e) + (0.02f + 0.035f * e) * (0.6f * sin(TAU * (0.8f * u + 0.07f * t)) + 0.4f * sin(TAU * (1.25f * u - 0.11f * t) + 1.3f)) +
-            0.012f * sin(TAU * (3.1f * u + 0.17f * t) + 0.5f)
+    /** 涌出用多少秒（真实时间，不随状态的时间流速变）。 */
+    const val SURGE_S = 0.7f
+    /** 涌出的前沿最后停在多高（屏高的比例，约 1/3）。 */
+    const val FRONT = 0.34f
 
-    /** 点阵用的光场 0..1（尾巴长，往上渐隐）。yb = 离底部的高度 / 屏高。 */
-    fun field(u: Float, yb: Float, t: Float, e: Float): Float {
-        val h = yb / max(crest(u, t, e), 0.02f)
-        return exp(-h * h * 1.1f) * (0.88f + 0.12f * sin(TAU * (2.3f * u - 0.6f * yb + 0.13f * t)))
+    /** 涌出进度 0..1：开头最快，按四次方减速（前沿到 ~1/3 屏高时速度只剩开头的零头）。tau = 触发后多少秒。 */
+    fun surgeP(tau: Float): Float { val x = (tau / SURGE_S).coerceIn(0f, 1f); return 1f - (1f - x).pow(4) }
+    /** 前沿高度（屏高比例）。 */
+    fun front(tau: Float): Float = FRONT * surgeP(tau)
+    /** 前沿的速度占开头速度的比例 0..1（星尘被拉成短短的流光用）。 */
+    fun streak(tau: Float): Float { val x = (tau / SURGE_S).coerceIn(0f, 1f); return (1f - x).pow(3) }
+    /** 前沿那道亮带的强度：涌的时候亮，减速后淡掉。 */
+    fun pulse(tau: Float): Float = if (tau >= SURGE_S) 0f else (1f - surgeP(tau)).pow(0.7f) * ss(0f, 0.04f, tau)
+    /** 光晕的大小 0..1：打开面板从 0 长出来（from = 0）；开始听时从当前大小接着（from ≈ 1，只有亮带和星尘往上涌）。 */
+    fun reach(tau: Float, from: Float): Float = from + (1f - from) * surgeP(tau)
+
+    /** 在听时音量让光晕轻轻鼓起来：空闲 1，在听最大约 1.3。 */
+    fun swell(e: Float): Float = 1f + 0.3f * ((e - 0.2f) / 0.8f).coerceIn(0f, 1f)
+    /** 星尘亮度随音量：空闲 0.85，满音量约 1.2。 */
+    fun dustBoost(e: Float): Float = 0.85f + 0.35f * ((e - 0.2f) / 0.8f).coerceIn(0f, 1f)
+
+    // ---------------- 光晕：U 形，托住底部输入区 ----------------
+
+    /**
+     * 光晕强度 0..1。u = 横向 0..1，yb = 离底 / 屏高，sr = 大小（reach × swell）。三块柔光叠起来（1 − ∏(1 − x)）：
+     * 底部正中一团（最亮、冰白）+ 整条底边一层薄光 + 左下 / 右下角沿边往上的两道「臂」（约到 1/3 屏高）→ U 形；
+     * 外缘自然淡透，HALO_TOP 以上为 0（屏幕中间永远不亮）。
+     */
+    fun halo(u: Float, yb: Float, t: Float, sr: Float): Float {
+        if (yb >= HALO_TOP) return 0f
+        val s = max(sr, 0.03f); val x = u - 0.5f
+        val und = 1f + 0.06f * sin(TAU * (1.3f * u + 0.06f * t)) + 0.04f * sin(TAU * (2.7f * u - 0.09f * t) + 1.7f)
+        val cy = yb / (0.085f * s * und); val core = exp(-((x / 0.40f) * (x / 0.40f) + cy * cy))
+        val band = exp(-yb / (0.04f * s * und))
+        val ay = yb / (0.27f * s); val arm = exp(-(0.5f - abs(x)) / 0.085f) * exp(-ay * ay)
+        val h = 1f - (1f - core) * (1f - 0.75f * band) * (1f - 0.8f * arm)
+        return h * (1f - ss(0.30f, HALO_TOP, yb))
     }
 
-    /** 实心光（比点阵的光场短，最亮处在输入区下面）。 */
-    fun glow(u: Float, yb: Float, t: Float, e: Float): Float { val h = yb / max(crest(u, t, e), 0.02f); return exp(-h * h * 1.5f) }
-
-    /** 底部那团会走的彩色（绿→黄）的中心，0..1 横向。 */
-    fun blobCenter(t: Float): Float = 0.55f + 0.25f * sin(0.05f * TAU * t)
-
-    /** 底边那条彩色的强度 0..1：只贴着最底下（约屏高 2%），横向一团。 */
-    fun bottomStrip(u: Float, yb: Float, t: Float): Float {
-        val d = fract(u - blobCenter(t) + 0.5f) - 0.5f
-        return exp(-(d / 0.24f).pow(2)) * exp(-yb / 0.018f)
+    /** 离「底部正中」有多远（0 = 正中贴底，≈1 = 两个下角 / 光晕外缘）：决定颜色从冰白往天蓝、淡紫走。 */
+    fun haloDist(u: Float, yb: Float, sr: Float): Float {
+        val a = (u - 0.5f) / 0.5f; val b = yb / (0.30f * max(sr, 0.03f)); return sqrt(a * a + b * b)
     }
 
-    /** 底部光的色相：主体薰衣草 / 长春花紫（0.695 ≈ 250°），最底下那条沿「青→绿→黄」走（色相往下减，不穿过灰）。 */
-    fun bottomHue(u: Float, yb: Float, t: Float): Float =
-        0.695f + 0.03f * sin(TAU * (1.3f * u + 0.05f * t)) - 0.50f * bottomStrip(u, yb, t)
+    /** 颜色团横向漂移后的「颜色坐标」：u 加两道很慢的偏移（彩色团轻轻左右漂），仍是 0..1 左右。 */
+    fun hueU(u: Float, t: Float): Float = u + 0.06f * sin(TAU * 0.05f * t) + 0.04f * sin(TAU * (1.7f * u - 0.07f * t))
 
-    /** 底部光的饱和度：上面淡成奶白，只在最底下到中等；浅色底更粉彩（≈0.46，白底录屏实测 0.35-0.5），深色底 ≈0.6。彩色条再加一点。fill = glow。 */
-    fun bottomSat(fill: Float, strip: Float, dark: Boolean = false): Float =
-        ((if (dark) 0.10f + 0.50f * fill * fill else 0.08f + 0.38f * fill * fill) + 0.25f * strip).coerceIn(0f, 0.85f)
+    /** 左下粉紫 / 薰衣草品红（0.79 ≈ 285°，#E879F9 / #C084FC 之间）。 */
+    const val HUE_L = 0.79f
+    /** 正中天蓝 / 亮蓝（0.595 ≈ 214°，#3B82F6 / #60A5FA）。 */
+    const val HUE_C = 0.595f
+    /** 右下青绿 / 薄荷（0.47 ≈ 169°，#2DD4BF / #34D399 之间）。 */
+    const val HUE_R = 0.47f
+
+    /**
+     * 光晕色相：从左到右 粉紫 → 蓝 → 青绿，按色相走（中间经过紫、蓝、青这些纯色，不在两色之间做透明混合，不发灰）；
+     * 彩色团随 hueU 慢慢漂。
+     */
+    fun haloHue(u: Float, t: Float): Float {
+        val h = hueU(u, t)
+        return if (h < 0.5f) HUE_L + (HUE_C - HUE_L) * ss(0.06f, 0.5f, h) else HUE_C + (HUE_R - HUE_C) * ss(0.5f, 0.94f, h)
+    }
+
+    /** 光晕饱和度（低饱和的霓虹）：正中贴底是冰白（深色 0.04 / 浅色 0.12，浅色底上带一点冷色才看得出），往外到深色 ≤0.50、浅色 ≤0.60。d = haloDist。 */
+    fun haloSat(d: Float, dark: Boolean): Float =
+        if (dark) 0.04f + 0.46f * ss(0.12f, 0.8f, d) else 0.12f + 0.48f * ss(0.10f, 0.75f, d)
+
+    /** 光晕不透明度（颜色明度满，颜色在 hsv 里）：深色底稍压。 */
+    fun haloAlpha(h: Float, dark: Boolean, gain: Float): Float = (h * (if (dark) 0.85f else 0.95f) * gain).coerceIn(0f, 1f)
+
+    /** 涌出时前沿那道亮带（叠在光晕上），也只在 HALO_TOP 以下。 */
+    fun frontBand(yb: Float, front: Float, pulse: Float): Float {
+        if (pulse <= 0f || yb >= HALO_TOP) return 0f
+        val d = (yb - front) / 0.035f
+        return pulse * exp(-d * d) * (1f - ss(0.30f, HALO_TOP, yb))
+    }
+
+    // ---------------- 星尘：光晕里大量极细的发光尘粒 ----------------
+    // 着色器按「层 × 格子」查（每格至多一颗，哈希决定有无 / 位置 / 大小 / 颜色 / 闪烁相位），每层格子往上滚：
+    // 慢速上浮（每层自己的速度）+ 涌出时整体跟着前沿一起冲上去（rise = 前沿走过的距离累计，每层乘自己的视差系数）。
+    // 只在光晕（放宽一点的光晕）里看得见；降级 Canvas 用一池尘粒（dust()）。
+
+    const val D_LAYERS = 4
+    /** 每层格子边长（dp）：格子小 = 尘粒多。 */
+    fun dCell(layer: Int): Float = 6f + 2.5f * layer
+    /** 每层慢速上浮的速度（dp / 动画秒；空闲时间流速 0.7 → 约 7–15 dp/s）。 */
+    fun dRise(layer: Int): Float = 10f + 4f * layer
+    /** 每层跟着涌出走的视差系数。 */
+    fun dPar(layer: Int): Float = 0.8f + 0.15f * layer
+    /** 有尘粒的概率：能量越高越密。 */
+    fun dDensity(e: Float): Float = 0.35f + 0.3f * e.coerceIn(0f, 1f)
+
+    /** 二维哈希 0..1（和着色器同一个式子）。 */
+    fun hash(x: Float, y: Float): Float = fract(sin(x * 127.1f + y * 311.7f) * 43758.547f)
+
+    /** 星尘在哪里看得见 0..1：放宽 1.25 倍的光晕 + 涌出前沿的亮带。 */
+    fun dustMask(u: Float, yb: Float, t: Float, sr: Float, front: Float, pulse: Float): Float =
+        (ss(0.03f, 0.35f, halo(u, yb, t, sr * 1.25f)) + frontBand(yb, front, pulse)).coerceIn(0f, 1f)
+
+    /** 闪烁 0.3..1（像星星，慢慢地）。 */
+    fun twinkle(t: Float, ph: Float, f: Float): Float = 0.3f + 0.7f * (0.5f + 0.5f * sin(TAU * (f * t + ph))).pow(3)
+
+    /** 尘粒半径（dp）：0.25–0.95，极细。 */
+    fun dRadius(h: Float, e: Float): Float = 0.25f + 0.6f * h * h + 0.1f * e
+
+    /** 尘粒颜色（返回色相、饱和度）：一半纯白高光；另一半取所在位置光晕的颜色（左淡粉紫、中淡天蓝、右淡青绿），饱和度浅，和光晕融在一起。 */
+    fun dustColor(h: Float, u: Float, t: Float, dark: Boolean, out: FloatArray) {
+        if (h < 0.5f) { out[0] = HUE_C; out[1] = 0f } else { out[0] = haloHue(u, t); out[1] = if (dark) 0.30f else 0.45f }
+    }
+
+    /**
+     * 着色器的格子模型（单测用）：第 layer 层、格子 (i, j) 里那颗尘粒的位置 (x dp, y dp 离底)。
+     * riseDp = 涌出累计走过的距离（dp）。没有尘粒返回 false。
+     */
+    fun cellDust(layer: Int, i: Int, j: Int, t: Float, riseDp: Float, e: Float, out: FloatArray): Boolean {
+        val cs = dCell(layer); val lf = layer.toFloat(); val jw = ((j % 251) + 251) % 251f
+        if (hash(i + 17f * lf, jw) > dDensity(e)) return false
+        val h2 = hash(i + 3.1f, jw + 7.7f * lf + 1f); val h3 = hash(i + 9.4f * lf, jw - 4.2f)
+        out[0] = (i + 0.3f + 0.4f * h2) * cs + 0.22f * cs * sin(TAU * (0.11f * t + h3))
+        out[1] = (j + 0.3f + 0.4f * h3) * cs + dRise(layer) * t + dPar(layer) * riseDp
+        return true
+    }
+
+    /** 降级用的尘粒池：第 k 颗的位置（x 横向 0..1，y 离底 dp，按 topDp 循环）、半径 dp、闪烁后的亮度、颜色哈希。 */
+    fun dust(k: Int, t: Float, riseDp: Float, topDp: Float, out: FloatArray) {
+        val a = hash(k * 1.37f, 5.1f); val b = hash(k * 2.11f, 9.3f); val c = hash(k * 0.73f, 2.7f)
+        val y = (c * topDp + (8f + 10f * b) * t + (0.8f + 0.4f * b) * riseDp)
+        out[0] = fract(a + 0.01f * sin(TAU * (0.11f * t + c)))
+        out[1] = y - topDp * floor(y / topDp)
+        out[2] = 0.3f + 0.7f * b * b
+        out[3] = twinkle(t, a, 0.3f + 0.7f * c)
+        out[4] = hash(k * 3.3f, 1.9f)
+    }
 
     // ---------------- 在想：顶上的粉彩 ----------------
 
@@ -93,73 +198,27 @@ object GemSpec {
     fun washAlpha(yt: Float, u: Float, think: Float, dark: Boolean): Float =
         think.coerceIn(0f, 1f) * (if (dark) 0.22f else 0.48f) * exp(-max(yt - 0.1f, 0f) / 0.21f) * (1f - 0.15f * u) * (1f - ss(0.45f, 0.6f, yt))
 
-    /** 在想的粉彩淡入淡出（约 1.5 秒）。 */
-    fun washFade(cur: Float, on: Boolean, dt: Float): Float {
-        val target = if (on) 1f else 0f
-        return cur + (target - cur) * (1f - exp(-2f * dt.coerceIn(0f, 0.1f)))
-    }
+    /** 进出「在想」的交接用多少秒（光晕 / 星尘往下沉着淡掉，同时顶上粉彩淡入；两者重叠，不是硬切）。 */
+    const val THINK_S = 0.9f
 
-    /** 在想时光边 / 粒子 / 底部光整体淡出（只留顶上粉彩），离开在想淡回来；约 0.5 秒。返回 0..1 的可见度。 */
-    fun baseFade(cur: Float, thinking: Boolean, dt: Float): Float {
-        val target = if (thinking) 0f else 1f
-        return cur + (target - cur) * (1f - exp(-8f * dt.coerceIn(0f, 0.1f)))
-    }
+    /** 线性进度往 on 的方向走（0..1，THINK_S 秒走完）；画的时候再过一次 eased（缓入缓出）。 */
+    private fun ramp(cur: Float, on: Boolean, dt: Float): Float =
+        (cur + (if (on) 1f else -1f) * dt.coerceIn(0f, 0.1f) / THINK_S).coerceIn(0f, 1f)
+
+    /** 缓入缓出（smoothstep）。 */
+    fun eased(x: Float): Float = ss(0f, 1f, x)
+
+    /** 在想的粉彩进度 0..1（约 0.9 秒）。画的时候用 eased。 */
+    fun washFade(cur: Float, on: Boolean, dt: Float): Float = ramp(cur, on, dt)
+
+    /** 光晕 / 星尘 / 光边的可见进度 0..1：进在想约 0.9 秒沉下去淡掉（只留顶上粉彩），离开在想再升回来。画的时候用 eased。 */
+    fun baseFade(cur: Float, thinking: Boolean, dt: Float): Float = ramp(cur, !thinking, dt)
+
+    /** 交接时光晕「往下沉」：大小跟着可见度缩到 35%（vis 已经 eased）。 */
+    fun sink(vis: Float): Float = 0.35f + 0.65f * vis.coerceIn(0f, 1f)
 
     /** 某状态静止时（去除动画）光边 / 粒子 / 底部光的可见度。 */
     fun baseVisible(mode: Mode): Float = if (mode == Mode.THINK) 0f else 1f
-
-    // ---------------- 粒子：从光峰往上飘的光点 ----------------
-    // 参考录屏：不是固定的点阵，而是大小不一（1–4 px）的闪烁光点，从亮光的波峰喷出来，一边往上飘一边左右晃、闪、淡出，
-    // 越往上越稀；整片粒子还跟着一道横向走的波上下起伏（和光峰同步）。着色器按「层 × 格子」查（每格至多一颗），
-    // 每层格子按自己的速度往上滚；降级 Canvas 用一池粒子（particle()）。两边用同一套波和渐隐。
-
-    /** 粒子层数、每层格子边长（dp）、每层上飘速度（dp / 动画秒；空闲时间流速 0.7 → 约 35–60 dp/s）。 */
-    const val P_LAYERS = 4
-    fun pCell(layer: Int): Float = 9f + 3.5f * layer
-    fun pRise(layer: Int): Float = 50f + 18f * layer
-    /** 粒子最高飘到光峰上面多少 dp（淡完）。 */
-    const val P_TOP_DP = 150f
-
-    /** 粒子跟着走的波（dp，往上为正）：两道横向传播的正弦，振幅跟能量走。 */
-    fun pWave(u: Float, t: Float, e: Float): Float =
-        (7f + 9f * e) * (0.65f * sin(TAU * (1.4f * u - 0.45f * t)) + 0.35f * sin(TAU * (2.6f * u + 0.3f * t) + 2.1f))
-
-    /** 二维哈希 0..1（和着色器同一个式子）。 */
-    fun hash(x: Float, y: Float): Float = fract(sin(x * 127.1f + y * 311.7f) * 43758.547f)
-
-    /** 光点在光峰上面 q dp 处的不透明度：靠近光峰最密最亮，往上指数淡，P_TOP_DP 处归零。 */
-    fun pFade(q: Float): Float = if (q < -12f) 0f else ss(-12f, 4f, q) * exp(-max(q, 0f) / 55f) * (1f - ss(P_TOP_DP * 0.7f, P_TOP_DP, q))
-
-    /** 闪烁 0.35..1。 */
-    fun twinkle(t: Float, ph: Float, f: Float): Float = 0.35f + 0.65f * (0.5f + 0.5f * sin(TAU * (f * t + ph))).pow(2)
-
-    /** 出现的概率（这一格有没有光点）：能量越高越密。 */
-    fun pDensity(e: Float): Float = 0.30f + 0.45f * e.coerceIn(0f, 1f)
-
-    /**
-     * 着色器的格子模型（单测用）：第 layer 层、格子 (i, j) 里那颗光点在「随波的局部坐标」里的位置 (x dp, q dp)，
-     * q 是光峰（加上粒子波）以上的高度。格子整体按 pRise 往上滚，所以 q 随时间增大；x 有小幅左右晃。没有光点返回 false。
-     */
-    fun cellParticle(layer: Int, i: Int, j: Int, t: Float, e: Float, out: FloatArray): Boolean {
-        val cs = pCell(layer); val lf = layer.toFloat(); val jw = ((j % 251) + 251) % 251f
-        val h1 = hash(i + 17f * lf, jw); if (h1 > pDensity(e)) return false
-        val h2 = hash(i + 3.1f, jw + 7.7f * lf + 1f); val h3 = hash(i + 9.4f * lf, jw - 4.2f)
-        out[0] = (i + 0.3f + 0.4f * h2) * cs + 0.12f * cs * sin(TAU * (0.35f * t + h3))
-        out[1] = (j + 0.3f + 0.4f * h3) * cs + pRise(layer) * t - 12f
-        return true
-    }
-
-    /** 降级用的粒子池：第 k 颗在时刻 t 的位置（x 横向 0..1，q 光峰以上 dp）、半径 dp、不透明度。每颗有自己的速度和相位，循环喷出。 */
-    fun particle(k: Int, t: Float, out: FloatArray) {
-        val a = hash(k * 1.37f, 5.1f); val b = hash(k * 2.11f, 9.3f); val c = hash(k * 0.73f, 2.7f)
-        val rise = 40f + 45f * b
-        val life = fract(t * rise / P_TOP_DP + c)
-        val q = life * P_TOP_DP - 10f
-        out[0] = fract(a + 0.012f * sin(TAU * (0.3f * t + c)))
-        out[1] = q
-        out[2] = 0.45f + 0.9f * b * (1f - 0.5f * life)
-        out[3] = pFade(q) * twinkle(t, a, 0.6f + 1.2f * c)
-    }
 
     // ---------------- 四周光边 ----------------
 
@@ -216,15 +275,10 @@ object GemSpec {
     fun edgeThick(s: Float, t: Float, e: Float, yb: Float = 0.5f): Float =
         (4f + 10f * edgeBreath(s, t)) * (0.7f + 0.6f * e) * (0.55f + 0.75f * edgeLow(yb))
 
-    private fun bump(s: Float, c: Float, w: Float): Float { val d = fract(s - c + 0.5f) - 0.5f; return exp(-(d / w).pow(2)) }
+    // 光边的颜色 = 同一高度那里光晕的颜色（haloHue 按横向位置：左粉紫、右青绿），在左下 / 右下角接上光晕的两臂。
 
-    /** 点缀色团的中心：慢慢沿边走，速度时快时慢（加一点噪声），不是匀速走马灯。 */
-    fun accent(t: Float, base: Float, v: Float): Float = base + v * t + 0.05f * edgeNoise(base, 0.07f * t, 5f)
-
-    /** 光边色相：几乎全是蓝紫 / 长春花紫（0.69 ≈ 248°），一团宽的暖色（紫→玫瑰→琥珀，柔和过渡没有分段）和一团青沿边慢走。 */
-    fun edgeHue(s: Float, t: Float): Float =
-        0.69f + 0.02f * (edgeBreath(s, t) - 0.5f) + 0.36f * bump(s, accent(t, 0.30f, 0.012f), 0.045f) -
-            0.17f * bump(s, accent(t, 0.80f, 0.009f), 0.035f)
+    /** 光边只留在下半段（左下 / 右下角往上，接着光晕的 U 形两臂）：离底 16% 以下满，HALO_TOP 处淡完。 */
+    fun edgeVis(yb: Float): Float = 1f - ss(0.16f, HALO_TOP, yb)
 
     /** 光边饱和度（柔光 / 亮线）：中等，亮线更接近白；深色底更淡。 */
     fun edgeSat(dark: Boolean, line: Boolean): Float = if (line) (if (dark) 0.25f else 0.35f) else (if (dark) 0.50f else 0.45f)
