@@ -21,7 +21,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.StrokeCap
@@ -223,23 +222,17 @@ internal fun GemAura(tide: Tide, edge: Boolean, modifier: Modifier) {
     }
 }
 
-/** 没有着色器时：渐变光带（上沿是波峰）+ 底边一团纯色 + drawPoints 点阵 + 三层渐变描边。 */
+/** 没有着色器时：渐变光带 + 底边一团纯色 + drawPoints 点阵 + 三层渐变描边。 */
 private fun DrawScope.gemFallback(t: Float, e: Float, corner: Float, gain: Float, dark: Boolean) {
     val w = size.width; val h = size.height
     fun hc(hue: Float, s: Float, a: Float) = Color(GemSpec.argb(hue, s, 1f, a.coerceIn(0f, 1f)))
-    // 光带：上沿 = 光强 0.1 的等高线
-    val n = 48
-    val top = Path()
-    var hiTop = h
-    top.moveTo(0f, h)
-    for (j in 0..n) {
-        val u = j.toFloat() / n
-        val y = h - GemSpec.crest(u, t, e) * 1.25f * h
-        hiTop = minOf(hiTop, y); top.lineTo(u * w, y)
-    }
-    top.lineTo(w, h); top.close()
-    drawPath(top, Brush.verticalGradient(
-        0f to hc(0.70f, 0.3f, 0f), 0.45f to hc(0.70f, 0.45f, 0.45f * gain), 1f to hc(0.70f, 0.85f, 0.9f * gain), startY = hiTop, endY = h))
+    // 光带：整条宽的竖向渐变（顶上完全透明，没有硬边；起伏由点阵表现），高度跟最高的波峰走
+    var crestMax = 0f
+    for (j in 0..24) crestMax = maxOf(crestMax, GemSpec.crest(j / 24f, t, e))
+    val hiTop = h - crestMax * 1.6f * h
+    drawRect(Brush.verticalGradient(
+        0f to hc(0.70f, 0.3f, 0f), 0.5f to hc(0.70f, 0.45f, 0.35f * gain), 1f to hc(0.70f, 0.85f, 0.9f * gain), startY = hiTop, endY = h),
+        Offset(0f, hiTop), Size(w, h - hiTop))
     // 底边漂着的一团：黄 → 绿 → 青 → 透明（相邻两色都是纯色，不发灰）
     val bc = Offset(GemSpec.blobCenter(t) * w, h); val br = w * 0.24f
     drawCircle(Brush.radialGradient(0f to hc(0.18f, 0.9f, 0.85f * gain), 0.4f to hc(0.33f, 0.85f, 0.6f * gain), 1f to hc(0.5f, 0.8f, 0f), center = bc, radius = br), br, bc)
