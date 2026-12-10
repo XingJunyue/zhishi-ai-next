@@ -91,6 +91,8 @@ object Voice {
     val latched = mutableStateOf(false)
     /** 这次说的话（已识别的几段 + 正在说的）。 */
     val live = mutableStateOf("")
+    /** 麦克风音量 0..1（RMS 映射 + 平滑，GemSpec.levelOf / smooth），AI 助手的光晕跟着它放大；不在录时为 0。 */
+    val level = androidx.compose.runtime.mutableFloatStateOf(0f)
     /** 开始录时输入框里原来的字：识别出来的接在它后面，取消就还原成它。 */
     var prefix = ""
     /** 要弹的框：model（下载模型）/ perm（说明后申请麦克风）/ blocked（权限被永久拒绝，去设置）。 */
@@ -320,6 +322,7 @@ object Voice {
                 val buf = ShortArray(RATE / 10)
                 val segs = ArrayList<String>()
                 var last = ""
+                var lvl = 0f
                 val t0 = SystemClock.elapsedRealtime()
                 fun push(cur: String) {
                     val t = VoiceFlow.spoken(segs, cur)
@@ -331,6 +334,8 @@ object Voice {
                     if (got < 0) break
                     if (got == 0) continue
                     val f = FloatArray(got) { buf[it] / 32768f }
+                    lvl = GemSpec.smooth(lvl, GemSpec.levelOf(GemSpec.rms(f)))
+                    val lv = lvl; main.post { if (!cancel && !stop) level.floatValue = lv }
                     st.acceptWaveform(f, RATE)
                     if (hq) keep(f)
                     while (r.isReady(st)) r.decode(st)
@@ -338,6 +343,7 @@ object Voice {
                     if (r.isEndpoint(st)) { if (cur.isNotBlank()) segs += cur.trim(); r.reset(st); push("") } else push(cur)
                 }
                 r0.stop()
+                main.post { level.floatValue = 0f }
                 if (!cancel) {
                     // 尾巴补 0.3 秒静音，把最后几个字也吐出来
                     st.acceptWaveform(FloatArray(RATE * 3 / 10), RATE)
@@ -389,6 +395,7 @@ object Voice {
         val s = session
         if (s == null) { recording.value = false; finishing.value = false; armed.value = false; return }
         recording.value = false
+        level.floatValue = 0f
         if (commit) { finishing.value = true; s.stop = true }
         else { s.cancel = true; finishing.value = false; refining.value = false; armed.value = false; live.value = ""; cancelled.value++ }
     }
