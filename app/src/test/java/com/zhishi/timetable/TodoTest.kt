@@ -254,7 +254,7 @@ class TodoTest {
         val n = Tour.WHATS_NEW.first { it.id == "nano" }.pages.joinToString { it.title + it.body }
         assertTrue(n.contains("Fun-ASR-Nano") && n.contains("1010 MB") && n.contains("离线识别"))
         val g = Tour.WHATS_NEW.first { it.id == "gem3" }.pages.joinToString { it.title + it.body }
-        assertTrue(g.contains("光点") && g.contains("光边") && g.contains("粉彩") && !g.contains("Gemini"))
+        assertTrue(g.contains("星尘") && g.contains("U 形") && g.contains("粉彩") && !g.contains("Gemini"))
         val j = Tour.WHATS_NEW.first { it.id == "jwai" }.pages.joinToString { it.title + it.body }
         assertTrue(j.contains("AI 帮我找课表") && j.contains("密码框") && j.contains("重新查看新手引导"))
         val t = Tour.WHATS_NEW.first { it.id == "next1" }.pages.joinToString { it.title + it.body }

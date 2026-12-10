@@ -8,6 +8,8 @@ O=gemshots; mkdir -p $O
 hook() { adb shell am start -n $P/$A "$@" > /dev/null; }
 burst() { sleep "${2:-3}"; for k in 1 2 3; do adb exec-out screencap -p > "$O/$1-$k.png"; sleep 0.4; done; rec "$1"; }
 # 录 3 秒屏（看粒子 / 光边逐帧怎么动，CI 外面抽帧拼对比图）
+# 边触发边录（涌出 / 进出在想）：先在后台开录，0.6 秒后执行触发命令
+recon() { n=$1; shift; adb shell screenrecord --time-limit 5 --bit-rate 12000000 /sdcard/$n.mp4 > /dev/null 2>&1 & RP=$!; sleep 0.6; "$@"; wait $RP; adb pull /sdcard/$n.mp4 "$O/$n.mp4" > /dev/null 2>&1; adb shell rm -f /sdcard/$n.mp4; }
 rec() { adb shell screenrecord --time-limit 3 --bit-rate 12000000 /sdcard/rec.mp4 > /dev/null 2>&1; adb pull /sdcard/rec.mp4 "$O/$1.mp4" > /dev/null 2>&1; adb shell rm -f /sdcard/rec.mp4; }
 adb wait-for-device
 for i in $(seq 1 90); do [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ] && break; sleep 2; done
@@ -38,13 +40,20 @@ hook --ez aisheet true; sleep 3
 adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
 b=$(adb shell cat /sdcard/ui.xml | tr '>' '\n' | grep -F 'text="知道了' | head -1 | sed -nE 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/p')
 [ -n "$b" ] && { read -r x1 y1 x2 y2 <<< "$b"; adb shell input tap $(( (x1+x2)/2 )) $(( (y1+y2)/2 )); sleep 1; }
-hook --ez aisheet true; burst idle 4
+hook --ez aisheet true; sleep 2
+# 打开面板的涌出（先收起面板再打开）
+adb shell input keyevent KEYCODE_BACK; sleep 2
+recon entry hook --ez aisheet true
+burst idle 2
+recon listen-in hook --ez aisheet true --es asrpartial "周四的物理挪到周五" --ez asrarmed false --ef asrlevel 0.85
 hook --ez aisheet true --es asrpartial "周四的物理挪到周五" --ez asrarmed false --ef asrlevel 0.85; burst listen 3
 hook --ez asrstop true; sleep 1
-hook --ez aisheet true --es aibusy "正在想…"; burst think 3
-hook --es aibusy none; sleep 1
+recon think-in hook --ez aisheet true --es aibusy "正在想…"; burst think 1
+recon think-out hook --es aibusy none; sleep 1
 hook --ei mode 2; sleep 2
-hook --ez aisheet true; burst dark-idle 4
+hook --ez aisheet true; sleep 2; adb shell input keyevent KEYCODE_BACK; sleep 2
+recon dark-entry hook --ez aisheet true
+burst dark-idle 2
 hook --ez aisheet true --es asrpartial "周四的物理挪到周五" --ef asrlevel 0.85; burst dark-listen 3
 hook --ez asrstop true; sleep 1
 hook --ei mode 1; sleep 2

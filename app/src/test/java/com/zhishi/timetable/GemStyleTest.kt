@@ -60,72 +60,11 @@ class GemStyleTest {
         assertTrue(ds.max() < GemSpec.EDGE_DP)                          // 最深处也在画的范围里
     }
 
-    @Test fun bottomGlowRisesFromBottomAndFadesUp() {
-        for (t in listOf(0f, 2f, 7f)) for (u in listOf(0.1f, 0.5f, 0.9f)) {
-            val g = (0..40).map { GemSpec.field(u, it / 100f, t, 0.5f) }
-            assertTrue(g.first() > 0.8f)                                // 底部最亮
-            assertTrue(g.last() < 0.06f)                                // 40% 处基本没了（着色器只画下面 40%）
-            assertTrue(GemSpec.glow(u, 0.2f, t, 0.5f) < GemSpec.field(u, 0.2f, t, 0.5f) + 1e-6f) // 实心光比点阵短
-        }
-        // 能量越高，波峰越高
-        assertTrue(GemSpec.crest(0.5f, 1f, 1f) > GemSpec.crest(0.5f, 1f, 0f))
-        // 波峰在走
-        assertNotEquals(GemSpec.crest(0.3f, 0f, 0.5f), GemSpec.crest(0.3f, 3f, 0.5f), 1e-3f)
-        // 文字区（屏幕中间往上）完全不受底部光影响
-        assertTrue(GemSpec.field(0.5f, 0.5f, 3f, 1f) < 0.01f)
-    }
-
-    @Test fun particlesDriftUpwardAndRideTheWave() {
-        // 着色器的格子模型：同一颗光点随时间往上走（30–60 dp/s 量级），还左右晃
-        val o = FloatArray(2); var found = 0
-        for (i in 0..30) for (L in 0 until GemSpec.P_LAYERS) {
-            if (!GemSpec.cellParticle(L, i, -3, 1f, 0.5f, o)) continue
-            val x0 = o[0]; val q0 = o[1]
-            assertTrue(GemSpec.cellParticle(L, i, -3, 1.1f, 0.5f, o))
-            assertEquals(GemSpec.pRise(L) * 0.1f, o[1] - q0, 1e-3f)          // 0.1 秒（动画时间）往上 pRise × 0.1 dp
-            assertNotEquals(x0, o[0], 1e-4f)
-            found++
-        }
-        assertTrue(found > 10)
-        for (L in 0 until GemSpec.P_LAYERS) assertTrue(GemSpec.pRise(L) * GemSpec.speed(GemSpec.Mode.IDLE) in 30f..75f)
-        // 粒子池（降级）：每颗位置随时间变，往上飘，飘到顶淡完后重新从光峰喷出
-        val p = FloatArray(4); var moved = 0; var rose = 0
-        for (k in 0 until 80) {
-            GemSpec.particle(k, 2f, p); val q0 = p[1]; val x0 = p[0]
-            GemSpec.particle(k, 2.15f, p)
-            if (p[1] != q0 || p[0] != x0) moved++
-            if (p[1] > q0) rose++
-            assertTrue(p[2] in 0.3f..1.5f); assertTrue(p[3] in 0f..1f)
-        }
-        assertEquals(80, moved); assertTrue(rose > 60)
-        // 越往上越淡：光峰附近最亮，P_TOP_DP 以上没有
-        assertTrue(GemSpec.pFade(5f) > GemSpec.pFade(60f)); assertTrue(GemSpec.pFade(60f) > GemSpec.pFade(120f))
-        assertEquals(0f, GemSpec.pFade(GemSpec.P_TOP_DP + 1f), 1e-6f); assertEquals(0f, GemSpec.pFade(-20f), 1e-6f)
-        // 整片随一道横向传播的波上下起伏（振幅几 dp 以上，波在走）
-        val wv = (0..100).map { GemSpec.pWave(it / 100f, 3f, 0.3f) }
-        assertTrue(wv.max() - wv.min() > 10f)
-        assertTrue(kotlin.math.abs(GemSpec.pWave(0.4f, 3f, 0.3f) - GemSpec.pWave(0.4f, 3.5f, 0.3f)) > 2f)
-        assertTrue(GemSpec.pDensity(1f) > GemSpec.pDensity(0.2f))
-    }
-
-    @Test fun thinkingShowsOnlyTheWash() {
-        assertEquals(0f, GemSpec.baseVisible(GemSpec.Mode.THINK), 0f)
-        assertEquals(1f, GemSpec.baseVisible(GemSpec.Mode.IDLE), 0f); assertEquals(1f, GemSpec.baseVisible(GemSpec.Mode.LISTEN), 0f)
-        // 进在想 ~0.5 秒淡出光边 / 粒子 / 底光，离开再淡回来
-        var v = 1f; repeat(6) { v = GemSpec.baseFade(v, true, 1f / 60) }; assertTrue(v in 0.3f..0.95f)
-        repeat(24) { v = GemSpec.baseFade(v, true, 1f / 60) }; assertTrue(v < 0.03f)
-        repeat(30) { v = GemSpec.baseFade(v, false, 1f / 60) }; assertTrue(v > 0.97f)
-        // 着色器里底部、光点、光边都乘 vis，vis 为 0 时不画那几块
-        assertTrue(Gem.SRC.contains("uniform float vis;"))
-        assertTrue(Gem.SRC.contains("yb < 0.42 && vis > 0.001")); assertTrue(Gem.SRC.contains("depth < maxD && vis > 0.001"))
-    }
-
     @Test fun edgeBreathesWithNoiseBrighterLow() {
         // 噪声：绕一圈首尾相接、处处连续（没有接缝）
         for (t in listOf(0f, 3.3f, 17f)) {
             assertEquals(GemSpec.edgeBreath(0f, t), GemSpec.edgeBreath(1f, t), 1e-4f)
             for (k in 0..999) assertTrue(kotlin.math.abs(GemSpec.edgeBreath(k / 1000f, t) - GemSpec.edgeBreath((k + 1) / 1000f, t)) < 0.05f)
-            for (k in 0..999) assertTrue(kotlin.math.abs(GemSpec.edgeHue(k / 1000f, t) - GemSpec.edgeHue((k + 1) / 1000f, t)) < 0.05f)
         }
         // 不是匀速的规则正弦：同一点的呼吸随时间变化，步长不恒定
         val series = (0..200).map { GemSpec.edgeBreath(0.3f, it * 0.25f) }
@@ -134,38 +73,6 @@ class GemStyleTest {
         // 越往下越亮越厚
         assertTrue(GemSpec.edgeLow(0f) > GemSpec.edgeLow(0.5f)); assertTrue(GemSpec.edgeLow(0.5f) > GemSpec.edgeLow(1f))
         assertTrue(GemSpec.edgeThick(0.3f, 2f, 0.5f, 0f) > GemSpec.edgeThick(0.3f, 2f, 0.5f, 1f))
-    }
-
-    @Test fun colorsArePureNeverMuddy() {
-        val c = FloatArray(3)
-        fun frac(h: Float) = h - kotlin.math.floor(h)
-        // 粉彩但不发灰：明度满（最亮通道 = 1），只往白走；色彩仍看得出（最大最小通道差 >= 0.2）
-        for (k in 0..500) for (t in listOf(0f, 5f, 13f)) for (dark in listOf(false, true)) for (line in listOf(false, true)) {
-            GemSpec.hsv(GemSpec.edgeHue(k / 500f, t), GemSpec.edgeSat(dark, line), 1f, c)
-            assertEquals(1f, c.max(), 1e-4f); assertTrue(c.max() - c.min() >= 0.2f)
-        }
-        for (k in 0..500) for (t in listOf(0f, 5f, 13f)) for (yb in listOf(0f, 0.01f, 0.05f, 0.2f)) {
-            val f = GemSpec.glow(k / 500f, yb, t, 0.5f)
-            GemSpec.hsv(GemSpec.bottomHue(k / 500f, yb, t), GemSpec.bottomSat(f, GemSpec.bottomStrip(k / 500f, yb, t)), 1f, c)
-            assertEquals(1f, c.max(), 1e-4f)
-        }
-        // 光边几乎全是蓝紫 / 长春花紫（实测 239-256°）；点缀只有两小段：暖色、青；没有绿
-        val hues = (0..2000).map { frac(GemSpec.edgeHue(it / 2000f, 2f)) }
-        assertTrue(hues.count { it in 0.64f..0.74f } > 1500)
-        assertTrue(hues.any { it < 0.1f || it > 0.95f }); assertTrue(hues.any { it in 0.5f..0.56f })
-        assertTrue(hues.none { it in 0.22f..0.45f })
-        // 光边不刺眼：柔光中等饱和，亮线更接近白，深色底更淡
-        assertTrue(GemSpec.edgeSat(false, false) <= 0.6f); assertTrue(GemSpec.edgeSat(false, true) < GemSpec.edgeSat(false, false))
-        assertTrue(GemSpec.edgeSat(true, true) < GemSpec.edgeSat(false, true))
-        // 底部主体薰衣草紫，往上淡成奶白，最底下中等饱和
-        assertEquals(0.695f, GemSpec.bottomHue(GemSpec.blobCenter(3f) + 0.5f, 0.3f, 3f), 0.04f)
-        assertTrue(GemSpec.bottomSat(1f, 0f, dark = true) in 0.5f..0.7f); assertTrue(GemSpec.bottomSat(1f, 0f) in 0.35f..0.5f)
-        assertTrue(GemSpec.bottomSat(0.3f, 0f) < 0.2f)
-        // 彩色条只在最底下：贴边走到黄绿，屏高 5% 处已经回到紫
-        assertTrue(GemSpec.bottomHue(GemSpec.blobCenter(3f), 0f, 3f) < 0.25f)
-        assertTrue(GemSpec.bottomHue(GemSpec.blobCenter(3f), 0.05f, 3f) > 0.6f)
-        assertEquals(0xFF4285F4L, GemSpec.BLUE)
-        assertEquals(0xFF0000FF.toInt(), GemSpec.argb(2f / 3f, 1f, 1f))
     }
 
     @Test fun thinkingWashCyclesPastelFromTop() {
@@ -194,20 +101,165 @@ class GemStyleTest {
         var f = 0f; repeat(120) { f = GemSpec.washFade(f, true, 1f / 60) }; assertTrue(f > 0.95f)
     }
 
+    @Test fun haloIsAUShapeAtTheBottomOnly() {
+        for (t in listOf(0f, 3f, 11f)) for (sr in listOf(1f, 1.3f)) {
+            // 屏幕中间（离底 40% 以上）一点光都没有
+            for (k in 0..20) for (yb in listOf(0.40f, 0.5f, 0.8f)) assertEquals(0f, GemSpec.halo(k / 20f, yb, t, sr), 0f)
+            // 正中贴底最亮；整条底边都亮
+            assertTrue(GemSpec.halo(0.5f, 0f, t, sr) > 0.95f)
+            for (k in 0..20) assertTrue(GemSpec.halo(k / 20f, 0.005f, t, sr) > 0.7f)
+            // U 形：在 ~20% 屏高处，两个下角沿边还亮，正中已经很淡
+            val side = GemSpec.halo(0.01f, 0.2f, t, sr); val mid = GemSpec.halo(0.5f, 0.2f, t, sr)
+            assertTrue("side $side mid $mid", side > 0.3f && mid < 0.15f && side > 3 * mid)
+            // 往上淡、外缘柔
+            assertTrue(GemSpec.halo(0.5f, 0.05f, t, sr) > GemSpec.halo(0.5f, 0.12f, t, sr))
+        }
+        // 音量让光晕鼓起来
+        assertTrue(GemSpec.halo(0.3f, 0.1f, 2f, GemSpec.swell(1f)) > GemSpec.halo(0.3f, 0.1f, 2f, GemSpec.swell(0.2f)))
+        assertEquals(1f, GemSpec.swell(0.2f), 1e-6f); assertTrue(GemSpec.swell(1f) in 1.2f..1.35f)
+        assertTrue(GemSpec.dustBoost(1f) > GemSpec.dustBoost(0.2f))
+        // 光边只在下半段
+        assertEquals(1f, GemSpec.edgeVis(0.1f), 1e-6f); assertEquals(0f, GemSpec.edgeVis(GemSpec.HALO_TOP), 1e-6f)
+    }
+
+    @Test fun surgeRisesFastThenDeceleratesNearAThird() {
+        assertEquals(0f, GemSpec.front(0f), 0f)
+        assertEquals(GemSpec.FRONT, GemSpec.front(GemSpec.SURGE_S), 1e-6f)
+        assertTrue(GemSpec.FRONT in 0.3f..0.36f)
+        // 开头很快（前 0.1 秒就走了 ~40%），到 1/3 屏高附近明显减速：后半段速度不到开头的 1/10
+        val v0 = (GemSpec.front(0.05f) - GemSpec.front(0f)) / 0.05f
+        val vLate = (GemSpec.front(0.5f) - GemSpec.front(0.45f)) / 0.05f
+        assertTrue(GemSpec.front(0.1f) > 0.3f * GemSpec.FRONT); assertTrue(vLate < v0 / 10f)
+        // 单调往上
+        for (k in 0..69) assertTrue(GemSpec.front((k + 1) / 100f) >= GemSpec.front(k / 100f))
+        // 亮带：涌的时候有，结束后没有；流光拉伸跟速度走
+        assertTrue(GemSpec.pulse(0.1f) > 0.3f); assertEquals(0f, GemSpec.pulse(GemSpec.SURGE_S + 0.01f), 0f)
+        assertTrue(GemSpec.streak(0f) > GemSpec.streak(0.3f)); assertEquals(0f, GemSpec.streak(GemSpec.SURGE_S), 1e-6f)
+        // 光晕大小：打开时从 0 长到 1；在听时从当前大小接着（不缩回去）；之后一直保持完整
+        assertEquals(0f, GemSpec.reach(0f, 0f), 0f); assertEquals(1f, GemSpec.reach(5f, 0f), 1e-6f)
+        assertEquals(1f, GemSpec.reach(0f, 1f), 1e-6f)
+        assertEquals(1f, GemSpec.reach(60f, 0f), 1e-6f)
+        // 前沿亮带只在前沿附近、只在 HALO_TOP 以下
+        assertTrue(GemSpec.frontBand(0.2f, 0.2f, 1f) > 0.9f); assertTrue(GemSpec.frontBand(0.05f, 0.2f, 1f) < 0.01f)
+        assertEquals(0f, GemSpec.frontBand(0.45f, 0.45f, 1f), 0f)
+    }
+
+    @Test fun stardustIsDenseTinyAndFloatsUp() {
+        // 格子模型：同一颗尘粒随时间慢慢往上（7–15 dp/s，空闲时间流速 0.7），涌出时跟着前沿冲上去（视差），左右轻晃
+        val o = FloatArray(2); var found = 0
+        for (i in 0..40) for (L in 0 until GemSpec.D_LAYERS) {
+            if (!GemSpec.cellDust(L, i, 5, 1f, 0f, 0.3f, o)) continue
+            val x0 = o[0]; val y0 = o[1]
+            assertTrue(GemSpec.cellDust(L, i, 5, 1.1f, 0f, 0.3f, o))
+            assertEquals(GemSpec.dRise(L) * 0.1f, o[1] - y0, 1e-3f); assertNotEquals(x0, o[0], 1e-5f)
+            assertTrue(GemSpec.cellDust(L, i, 5, 1f, 100f, 0.3f, o)); assertEquals(GemSpec.dPar(L) * 100f, o[1] - y0, 1e-3f)
+            found++
+        }
+        assertTrue(found > 40)
+        for (L in 0 until GemSpec.D_LAYERS) {
+            assertTrue(GemSpec.dRise(L) * GemSpec.speed(GemSpec.Mode.IDLE) in 6f..16f)
+            assertTrue(GemSpec.dCell(L) <= 14f)                                  // 格子小 = 很多
+        }
+        // 极细：半径 0.25–0.95 dp
+        for (k in 0..10) for (e in listOf(0f, 1f)) assertTrue(GemSpec.dRadius(k / 10f, e) in 0.25f..0.96f)
+        // 只在光晕里看得见；屏幕中间没有
+        assertTrue(GemSpec.dustMask(0.5f, 0.03f, 1f, 1f, 0f, 0f) > 0.9f)
+        assertEquals(0f, GemSpec.dustMask(0.5f, 0.5f, 1f, 1f, 0f, 0f), 0f)
+        assertTrue(GemSpec.dustMask(0.5f, 0.25f, 1f, 1f, 0.25f, 1f) > 0.9f)     // 涌出时前沿带着星尘
+        // 闪烁
+        val tw = (0..200).map { GemSpec.twinkle(it * 0.05f, 0.3f, 0.5f) }
+        assertTrue(tw.min() < 0.4f && tw.max() > 0.95f)
+        // 降级尘粒池：慢慢往上、在 0..topDp 之间循环
+        val p = FloatArray(5); var rose = 0
+        for (k in 0 until 100) {
+            GemSpec.dust(k, 2f, 0f, 300f, p); val y0 = p[1]
+            assertTrue(y0 in 0f..300f); assertTrue(p[2] in 0.3f..1f); assertTrue(p[3] in 0.3f..1f)
+            GemSpec.dust(k, 2.1f, 0f, 300f, p); if (p[1] > y0) rose++
+        }
+        assertTrue(rose > 90)
+        assertTrue(GemSpec.dDensity(1f) > GemSpec.dDensity(0.2f))
+    }
+
+    @Test fun thinkingHandsOffSmoothly() {
+        assertEquals(0f, GemSpec.baseVisible(GemSpec.Mode.THINK), 0f)
+        assertEquals(1f, GemSpec.baseVisible(GemSpec.Mode.IDLE), 0f); assertEquals(1f, GemSpec.baseVisible(GemSpec.Mode.LISTEN), 0f)
+        // 约 0.9 秒的交接：光晕淡出和粉彩淡入同时进行（重叠），缓入缓出
+        var v = 1f; var w = 0f
+        repeat(27) { v = GemSpec.baseFade(v, true, 1f / 60); w = GemSpec.washFade(w, true, 1f / 60) }
+        assertEquals(0.5f, v, 0.03f); assertEquals(0.5f, w, 0.03f)
+        assertTrue(GemSpec.eased(v) in 0.3f..0.7f); assertTrue(GemSpec.eased(w) in 0.3f..0.7f)
+        repeat(30) { v = GemSpec.baseFade(v, true, 1f / 60) }; assertEquals(0f, v, 0f)
+        repeat(56) { v = GemSpec.baseFade(v, false, 1f / 60) }; assertEquals(1f, v, 1e-4f)
+        assertTrue(GemSpec.eased(0.1f) < 0.1f); assertTrue(GemSpec.eased(0.9f) > 0.9f)
+        // 往下沉：光晕缩到 35%
+        assertEquals(0.35f, GemSpec.sink(0f), 1e-6f); assertEquals(1f, GemSpec.sink(1f), 1e-6f)
+        assertTrue(GemSpec.halo(0.02f, 0.2f, 1f, GemSpec.sink(0.2f)) < GemSpec.halo(0.02f, 0.2f, 1f, 1f))
+        assertTrue(Gem.SRC.contains("uniform float vis;")); assertTrue(Gem.SRC.contains("yb < 0.42 && vis > 0.001"))
+    }
+
+    @Test fun coolNeonLeftToRightNeverMuddy() {
+        val c = FloatArray(3)
+        fun frac(h: Float) = h - kotlin.math.floor(h)
+        fun deg(h: Float) = frac(h) * 360f
+        // 左下粉紫（#C084FC 270° – #E879F9 292°），正中蓝（#3B82F6 / #60A5FA ≈ 213–217°），右下青绿（#34D399 158° – #2DD4BF 173°）
+        for (t in listOf(0f, 7f, 23f, 61f)) {
+            assertTrue(deg(GemSpec.haloHue(0f, t)) in 265f..295f)
+            assertTrue(deg(GemSpec.haloHue(0.5f, t)) in 200f..235f)
+            assertTrue(deg(GemSpec.haloHue(1f, t)) in 155f..185f)
+            // 从左到右一路过去（紫 → 蓝 → 青），不跳、不绕到暖色
+            for (k in 0..199) {
+                val a = GemSpec.haloHue(k / 200f, t); val b = GemSpec.haloHue((k + 1) / 200f, t)
+                assertTrue(kotlin.math.abs(a - b) < 0.02f); assertTrue(deg(a) in 150f..300f)
+            }
+        }
+        // 彩色团在漂
+        assertNotEquals(GemSpec.haloHue(0.3f, 0f), GemSpec.haloHue(0.3f, 5f), 1e-3f)
+        // 正中冰白（饱和度很低），往外到低饱和霓虹；不发灰：明度满，最亮通道 = 1
+        assertTrue(GemSpec.haloSat(0f, true) < 0.06f); assertTrue(GemSpec.haloSat(0f, false) < 0.15f)
+        for (dark in listOf(true, false)) { assertTrue(GemSpec.haloSat(1f, dark) in 0.4f..0.62f); assertTrue(GemSpec.haloSat(1f, dark) > GemSpec.haloSat(0.1f, dark)) }
+        for (k in 0..100) for (d in listOf(0f, 0.5f, 1f)) for (dark in listOf(true, false)) {
+            GemSpec.hsv(GemSpec.haloHue(k / 100f, 3f), GemSpec.haloSat(d, dark), 1f, c); assertEquals(1f, c.max(), 1e-4f)
+        }
+        // 浅色底上也看得出：两个下角颜色明显（最大最小通道差 >= 0.4）
+        GemSpec.hsv(GemSpec.haloHue(0f, 0f), GemSpec.haloSat(GemSpec.haloDist(0f, 0f, 1f), false), 1f, c); assertTrue(c.max() - c.min() >= 0.4f)
+        GemSpec.hsv(GemSpec.haloHue(1f, 0f), GemSpec.haloSat(GemSpec.haloDist(1f, 0f, 1f), false), 1f, c); assertTrue(c.max() - c.min() >= 0.4f)
+        // 尘粒：一半纯白，另一半取所在位置光晕的颜色（淡）
+        val dc = FloatArray(2); var white = 0
+        for (k in 0 until 1000) {
+            val hh = GemSpec.hash(k * 1.1f, 3f); GemSpec.dustColor(hh, 0.1f, 2f, false, dc)
+            if (dc[1] == 0f) white++ else { assertEquals(GemSpec.haloHue(0.1f, 2f), dc[0], 1e-6f); assertTrue(dc[1] in 0.2f..0.5f) }
+        }
+        assertTrue(white in 400..600)
+        assertTrue(GemSpec.gain(true, 0.5f) < GemSpec.gain(false, 0.5f))
+        // 深色底上正中也要够亮（不是灰）：满光晕时不透明度 >= 0.8
+        assertTrue(GemSpec.haloAlpha(1f, 0.2f) >= 0.8f); assertTrue(GemSpec.haloAlpha(1f, 1f) > GemSpec.haloAlpha(1f, 0.2f))
+        assertTrue(Gem.SRC.contains("pow(clamp(hh + 0.5 * fb, 0.0, 1.0), 0.85) * 0.97 * (0.82 + 0.18 * e)"))
+        assertEquals(0xFF0000FF.toInt(), GemSpec.argb(2f / 3f, 1f, 1f))
+    }
+
     @Test fun shaderMatchesSpec() {
-        assertTrue(Gem.SRC.contains("think * (dark > 0.5 ? 0.22 : 0.48) * exp(-max(yt - 0.1, 0.0) / 0.21)"))
-        assertTrue(Gem.SRC.contains("0.595 - t / 14.4"))
-        // 着色器和 GemSpec 用同一组常数
-        assertTrue(Gem.SRC.contains("(0.10 + 0.06 * e) + (0.02 + 0.035 * e)"))
-        assertTrue(Gem.SRC.contains("dp * (4.0 + 10.0 * br) * (0.7 + 0.6 * e) * (0.55 + 0.75 * lo)"))
-        assertTrue(Gem.SRC.contains("0.69 + 0.02 * (br - 0.5) + 0.36 * bump(s, accent(0.30, 0.012), 0.045) - 0.17 * bump(s, accent(0.80, 0.009), 0.035)"))
-        assertTrue(Gem.SRC.contains("0.695 + 0.03 * sin")); assertTrue(Gem.SRC.contains("exp(-yb / 0.018)"))
-        assertTrue(Gem.SRC.contains("0.65 * enoise(s, 0.11 * t, 7.0) + 0.35 * enoise(s + 0.37, 0.23 * t + 5.0, 17.0)"))
-        assertTrue(Gem.SRC.contains("(7.0 + 9.0 * e) * (0.65 * sin(TAU * (1.4 * u - 0.45 * t)) + 0.35 * sin(TAU * (2.6 * u + 0.3 * t) + 2.1))"))
-        assertTrue(Gem.SRC.contains("float cs = 9.0 + 3.5 * lf;")); assertTrue(Gem.SRC.contains("(50.0 + 18.0 * lf) * t"))
-        assertTrue(Gem.SRC.contains("<= 0.30 + 0.45 * e"))
-        assertTrue(Gem.SRC.contains("yb < 0.42"))
+        val src = Gem.SRC
+        assertTrue(src.contains("think * (dark > 0.5 ? 0.22 : 0.48) * exp(-max(yt - 0.1, 0.0) / 0.21)"))
+        assertTrue(src.contains("0.595 - t / 14.4"))
+        // 光晕 / 色相 / 星尘 / 光边和 GemSpec 用同一组常数
+        assertTrue(src.contains("float cy = yb / (0.10 * s * und); float core = exp(-((x / 0.40) * (x / 0.40) + cy * cy));"))
+        assertTrue(src.contains("float band = exp(-yb / (0.045 * s * und));"))
+        assertTrue(src.contains("float arm = exp(-(0.5 - abs(x)) / 0.085) * exp(-ay * ay);"))
+        assertTrue(src.contains("0.79 + (0.595 - 0.79) * smoothstep(0.06, 0.5, h) : 0.595 + (0.47 - 0.595) * smoothstep(0.5, 0.94, h)"))
+        assertTrue(src.contains("u + 0.06 * sin(TAU * 0.05 * t) + 0.04 * sin(TAU * (1.7 * u - 0.07 * t))"))
+        assertTrue(src.contains("0.04 + 0.46 * smoothstep(0.12, 0.8, dd0) : 0.12 + 0.48 * smoothstep(0.10, 0.75, dd0)"))
+        assertTrue(src.contains("float cs = 6.0 + 2.5 * lf;")); assertTrue(src.contains("(10.0 + 4.0 * lf) * t - (0.8 + 0.15 * lf) * riseDp"))
+        assertTrue(src.contains("<= 0.35 + 0.3 * e")); assertTrue(src.contains("0.22 * cs * sin(TAU * (0.11 * t + h3))"))
+        assertTrue(src.contains("float r = 0.25 + 0.6 * h4 * h4 + 0.1 * e;"))
+        assertTrue(src.contains("h5 < 0.5 ? float3(1.0)"))
+        assertTrue(src.contains("float d = (yb - front) / 0.035;"))
+        assertTrue(src.contains("(1.0 - smoothstep(0.16, 0.40, yb))"))
+        assertTrue(src.contains("dp * (4.0 + 10.0 * br) * (0.7 + 0.6 * e) * (0.55 + 0.75 * lo)"))
+        assertTrue(src.contains("0.65 * enoise(s, 0.11 * t, 7.0) + 0.35 * enoise(s + 0.37, 0.23 * t + 5.0, 17.0)"))
+        assertTrue(src.contains("if (yb >= 0.40) return 0.0;")); assertEquals(0.40f, GemSpec.HALO_TOP, 0f)
         assertTrue(GemSpec.BOTTOM_AREA <= 0.42f)
+        // 不点名外部产品
+        assertFalse(src.contains("Gemini"))
     }
 
     @Test fun calmIdleFasterThinking() {
