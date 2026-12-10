@@ -42,7 +42,7 @@ class AiRunsTest {
     /** 和 AiChat.launchRun 一样跑一轮：网络在 IO 线程、开关挂在线程上。 */
     private suspend fun turn(a: AiAgent, tok: AiCancel, text: String, applied: MutableList<AiPlan>) = withContext(Dispatchers.IO) {
         AiCancel.current.set(tok)
-        try { a.send(text, st, env, "zh", { p -> if (tok.cancelled) null else { applied += p; p.after } }, { !tok.cancelled }) }
+        try { a.send(text, st, env, "zh", { !tok.cancelled }) { p -> if (tok.cancelled) null else { applied += p; p.after } } }
         finally { AiCancel.current.set(null) }
     }
 
@@ -77,7 +77,7 @@ class AiRunsTest {
         val applied = ArrayList<AiPlan>()
         val a = AiAgent(m)
         var calls = 0
-        val steps = a.send("置顶", st, env, "zh", { p -> applied += p; p.after }, { calls++; if (calls >= 2) tok.cancel(); !tok.cancelled })
+        val steps = a.send("置顶", st, env, "zh", { calls++; if (calls >= 2) tok.cancel(); !tok.cancelled }) { p -> applied += p; p.after }
         assertTrue(applied.isEmpty()); assertTrue(steps.isEmpty())
         assertEquals(listOf(AiRole.USER), a.history.map { it.role })
     }

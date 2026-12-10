@@ -237,13 +237,13 @@ object AiChat {
         replyTo.value = null
         s.items += ChatItem.User(t, quote = q)
         val content = AiConvos.quoteContext(t, q, Tr.lang)
-        launchRun(c, s) { a, st, ap, alive -> a.send(content, st, aiEnv(), Tr.lang, ap, alive) }?.join()
+        launchRun(c, s) { a, st, ap, alive -> a.send(content, st, aiEnv(), Tr.lang, alive, ap) }?.join()
     }
     suspend fun retry(c: android.content.Context) {
         val s = cur.value
         if (s.busy.value != null) return
         s.items.removeAll { it is ChatItem.Error }
-        launchRun(c, s) { a, st, ap, alive -> a.retry(st, aiEnv(), Tr.lang, ap, alive) }?.join()
+        launchRun(c, s) { a, st, ap, alive -> a.retry(st, aiEnv(), Tr.lang, alive, ap) }?.join()
     }
     /**
      * 跑一轮（进程级 scope，按对话 id）：模型调的工具马上写进存储（主线程，从当前真实状态出发、只动这批改过的东西），

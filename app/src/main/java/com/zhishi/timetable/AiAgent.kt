@@ -84,13 +84,13 @@ $ctx"""
      * 用户发了一句话：跑到模型给出文字或打开页面为止。
      * apply：把一批改动写进 App（安卓那层从当前真实状态出发，只动这批改过的东西），返回写完以后的状态；null = 写入失败。
      */
-    fun send(text: String, state: AppState, env: AiEnv, lang: String, apply: (AiPlan) -> AppState? = { it.after }, alive: () -> Boolean = { true }): List<Step> {
+    fun send(text: String, state: AppState, env: AiEnv, lang: String, alive: () -> Boolean = { true }, apply: (AiPlan) -> AppState? = { it.after }): List<Step> {
         synchronized(history) { history += AiMessage(AiRole.USER, text) }
         return loop(state, env, lang, apply, alive)
     }
 
     /** 上一次失败了（网络等）：不加新消息，直接再跑一次。 */
-    fun retry(state: AppState, env: AiEnv, lang: String, apply: (AiPlan) -> AppState? = { it.after }, alive: () -> Boolean = { true }): List<Step> {
+    fun retry(state: AppState, env: AiEnv, lang: String, alive: () -> Boolean = { true }, apply: (AiPlan) -> AppState? = { it.after }): List<Step> {
         if (synchronized(history) { history.isEmpty() || history.last().role == AiRole.ASSISTANT }) return emptyList()
         return loop(state, env, lang, apply, alive)
     }
