@@ -44,6 +44,8 @@ interface AiHttp {
 object UrlConnHttp : AiHttp {
     override fun send(method: String, url: String, headers: Map<String, String>, body: String?, timeoutMs: Int): HttpResp {
         val con = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        // 用户点了停止：断开连接，正在等的读写马上抛异常
+        val unhook = AiCancel.current.get()?.onCancel { con.disconnect() } ?: {}
         try {
             con.requestMethod = method
             con.connectTimeout = minOf(timeoutMs, 15_000); con.readTimeout = timeoutMs
@@ -54,7 +56,7 @@ object UrlConnHttp : AiHttp {
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
             val h = con.headerFields.filterKeys { it != null }.mapKeys { it.key.lowercase() }.mapValues { it.value.firstOrNull() ?: "" }
             return HttpResp(code, text, h)
-        } finally { con.disconnect() }
+        } finally { unhook(); con.disconnect() }
     }
 }
 

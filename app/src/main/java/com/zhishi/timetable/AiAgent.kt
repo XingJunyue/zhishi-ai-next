@@ -23,10 +23,10 @@ class AiAgent(var client: AiClient, private val maxRounds: Int = 4) {
     /** 不含系统提示的历史。 */
     val history = ArrayList<AiMessage>()
 
-    fun reset() { history.clear() }
+    fun reset() { synchronized(history) { history.clear() } }
 
     /** 打开一段存下来的对话：换上它的历史（先由 AiConvos.repair 整理过：每个工具调用都有结果）。 */
-    fun restore(h: List<AiMessage>) { reset(); history.addAll(AiConvos.repair(h)) }
+    fun restore(h: List<AiMessage>) { synchronized(history) { history.clear(); history.addAll(AiConvos.repair(h)) } }
 
     /** 系统提示：规则 + 当前数据。 */
     fun system(s: AppState, env: AiEnv, lang: String): String {
@@ -71,29 +71,36 @@ $ctx"""
         .put("transparency", w.clear).put("shade", listOf("follow_app", "light", "dark")[w.dmode.coerceIn(0, 2)])
 
     /** 历史别太长：只留最近的，并且从一条用户消息开始（不能把工具调用和它的结果拆开）。 */
-    private fun trimmed(): List<AiMessage> {
-        if (history.size <= 40) return history
-        var k = history.size - 40
-        while (k < history.size && history[k].role != AiRole.USER) k++
-        return history.subList(k, history.size)
+    private fun trimmed(): List<AiMessage> = synchronized(history) {
+        if (history.size <= 40) history.toList()
+        else {
+            var k = history.size - 40
+            while (k < history.size && history[k].role != AiRole.USER) k++
+            history.subList(k, history.size).toList()
+        }
     }
 
     /**
      * 用户发了一句话：跑到模型给出文字或打开页面为止。
      * apply：把一批改动写进 App（安卓那层从当前真实状态出发，只动这批改过的东西），返回写完以后的状态；null = 写入失败。
      */
-    fun send(text: String, state: AppState, env: AiEnv, lang: String, apply: (AiPlan) -> AppState? = { it.after }): List<Step> {
-        history += AiMessage(AiRole.USER, text)
-        return loop(state, env, lang, apply)
+    fun send(text: String, state: AppState, env: AiEnv, lang: String, apply: (AiPlan) -> AppState? = { it.after }, alive: () -> Boolean = { true }): List<Step> {
+        synchronized(history) { history += AiMessage(AiRole.USER, text) }
+        return loop(state, env, lang, apply, alive)
     }
 
     /** 上一次失败了（网络等）：不加新消息，直接再跑一次。 */
-    fun retry(state: AppState, env: AiEnv, lang: String, apply: (AiPlan) -> AppState? = { it.after }): List<Step> {
-        if (history.isEmpty() || history.last().role == AiRole.ASSISTANT) return emptyList()
-        return loop(state, env, lang, apply)
+    fun retry(state: AppState, env: AiEnv, lang: String, apply: (AiPlan) -> AppState? = { it.after }, alive: () -> Boolean = { true }): List<Step> {
+        if (synchronized(history) { history.isEmpty() || history.last().role == AiRole.ASSISTANT }) return emptyList()
+        return loop(state, env, lang, apply, alive)
     }
 
-    private fun loop(state0: AppState, env: AiEnv, lang: String, apply: (AiPlan) -> AppState?): List<Step> {
+    /** 历史的一份拷贝（加锁：后台线程可能正在往里加）。 */
+    fun snapshot(): List<AiMessage> = synchronized(history) { history.toList() }
+    private fun add(m: AiMessage) { synchronized(history) { history += m } }
+
+    /** alive() = false：用户点了停止（或开了别的请求）。不再发请求、不再执行还没开始的改动、不再往历史里写；已经改好的照样算一批。 */
+    private fun loop(state0: AppState, env: AiEnv, lang: String, apply: (AiPlan) -> AppState?, alive: () -> Boolean): List<Step> {
         val out = ArrayList<Step>()
         val edits = ArrayList<AiEdit>()
         var failed = 0
@@ -101,24 +108,28 @@ $ctx"""
         var nudged = false
         fun done(): List<Step> { if (edits.isNotEmpty()) out += Step.Applied(edits.toList(), failed); return out }
         repeat(maxRounds) {
+            if (!alive()) return done()
             val reply = try { client.chat(listOf(AiMessage(AiRole.SYSTEM, system(state, env, lang))) + trimmed(), AiTools.TOOLS) }
             catch (e: Throwable) {
                 // 失败的这一轮不留在历史里（用户消息保留，可以重试）；这一轮之前已经改好的照样算一批
-                out += Step.Failed(e); return done()
+                if (alive()) out += Step.Failed(e); return done()
             }
-            history += AiMessage(AiRole.ASSISTANT, reply.text, toolCalls = reply.toolCalls)
+            if (!alive()) return done()
+            add(AiMessage(AiRole.ASSISTANT, reply.text, toolCalls = reply.toolCalls))
             if (reply.toolCalls.isEmpty()) {
                 // 模型嘴上说「改好了 / 请确认」却一个工具都没调：提醒它一次，让它真的调用
                 if (!nudged && edits.isEmpty() && claimsChange(reply.text)) {
                     nudged = true
-                    history += AiMessage(AiRole.USER, NUDGE)
+                    add(AiMessage(AiRole.USER, NUDGE))
                     return@repeat
                 }
                 out += Step.Text(reply.text ?: if (edits.isNotEmpty()) tr("改好了。") else "…"); return done()
             }
             val plan = AiTools.plan(state, reply.toolCalls, env)
             plan.nav?.let { out += Step.Nav(it) }
-            val after = if (plan.hasChanges) (try { apply(plan) } catch (e: Throwable) { null }) else null
+            val after = if (plan.hasChanges && alive()) (try { apply(plan) } catch (e: Throwable) { null }) else null
+            // 停在了改动之前：这批没执行，也不往历史里写
+            if (after == null && !alive()) return done()
             for (r in plan.results) {
                 val msg = when {
                     !r.ok -> r.message
@@ -127,7 +138,7 @@ $ctx"""
                     after != null -> "applied: " + r.message + " (already saved; the user can undo it from the undo prompt)"
                     else -> "error: saving failed on the device; nothing was changed"
                 }
-                history += AiMessage(AiRole.TOOL, msg, toolCallId = r.callId)
+                add(AiMessage(AiRole.TOOL, msg, toolCallId = r.callId))
             }
             failed += plan.results.count { !it.ok }
             if (after != null) { state = after; edits += plan.edits }
@@ -143,6 +154,7 @@ $ctx"""
     }
 
     companion object {
+        const val STOPPED_NOTE = "[I stopped your previous reply before it finished.]"
         const val NUDGE = "[app note] You said you changed something but did not call any tool, so nothing was changed. Call the needed tool(s) now."
         private val CLAIM = Regex("确认卡片|点击确认|点确认|确认后生效|确认后就|已为你准备|已经为你准备|为你准备好|准备好了|请确认|" +
             "已(经)?(为你|帮你|给你|替你)?(把[^，。,.!?！？]{0,16})?(添加|加上|加好|加了|改好|改了|修改|改成|删除|删掉|删了|设置|设好|设成|置顶|完成|切换|换成|换好|换了|更新|移到|挪到|隐藏|显示|关闭|关掉|打开|开启)|" +
@@ -154,13 +166,19 @@ $ctx"""
 
     /** 对话里附了课表截图：识别结果记进历史（模型以后问到能接着聊）。 */
     fun noteRecognition(n: Int, names: List<String>) {
-        history += AiMessage(AiRole.USER, "[I attached a timetable screenshot]")
-        history += AiMessage(AiRole.ASSISTANT, "Recognised $n class meetings (${names.distinct().take(20).joinToString()}); the app opened its import preview so the user can choose replace or append.")
+        add(AiMessage(AiRole.USER, "[I attached a timetable screenshot]"))
+        add(AiMessage(AiRole.ASSISTANT, "Recognised $n class meetings (${names.distinct().take(20).joinToString()}); the app opened its import preview so the user can choose replace or append."))
     }
 
     /** 撤销了一些改动：告诉模型（titles = 撤销了哪几项）。 */
     fun noteUndo(titles: List<String> = emptyList()) {
-        history += AiMessage(AiRole.USER, if (titles.isEmpty()) "[I undid the last applied changes]" else "[I undid these changes: " + titles.joinToString("; ").take(800) + "]")
-        history += AiMessage(AiRole.ASSISTANT, "OK, those changes were undone.")
+        add(AiMessage(AiRole.USER, if (titles.isEmpty()) "[I undid the last applied changes]" else "[I undid these changes: " + titles.joinToString("; ").take(800) + "]"))
+        add(AiMessage(AiRole.ASSISTANT, "OK, those changes were undone."))
+    }
+
+    /** 用户点了停止：这一轮的回复不要了（titles = 停之前已经改好的几项，模型要知道）。 */
+    fun noteStopped(titles: List<String> = emptyList()) {
+        add(AiMessage(AiRole.USER, if (titles.isEmpty()) STOPPED_NOTE else STOPPED_NOTE + " These changes had already been applied before I stopped: " + titles.joinToString("; ").take(800)))
+        add(AiMessage(AiRole.ASSISTANT, "OK, stopped."))
     }
 }

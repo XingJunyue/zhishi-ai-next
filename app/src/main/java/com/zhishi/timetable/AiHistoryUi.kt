@@ -116,7 +116,7 @@ fun AiHistoryScreen(onBack: () -> Unit, onOpen: () -> Unit) {
         ConfirmDialog(tr("删除这段对话？"), cv.title, tr("删除"), onYes = { AiChatStore.delete(c, cv.id); AiChat.forget(cv.id); askDel = null }, onNo = { askDel = null })
     }
     if (askClear) ConfirmDialog(tr("清空全部对话记录？"), tr("删掉后没法恢复；课表和待办不受影响。"), tr("清空"),
-        onYes = { AiChatStore.clear(c); AiChat.reset(); askClear = false }, onNo = { askClear = false })
+        onYes = { AiChatStore.clear(c); AiChat.forgetAll(); askClear = false }, onNo = { askClear = false })
 }
 
 /** 对话记录里的一行：左边色条（改了课表 = 珊瑚、改了待办 = 沙色、只问答 = 蓝）、衬线标题、时间和改动数。 */

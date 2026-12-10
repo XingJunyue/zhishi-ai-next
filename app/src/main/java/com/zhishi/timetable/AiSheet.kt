@@ -111,13 +111,28 @@ sealed class ChatItem {
     }
 }
 
-/** AI 助手的状态（进程内，收起面板不丢）。 */
+/**
+ * 一段对话（进程内）：给人看的条目、给模型的历史、在不在想。
+ * 每段对话的请求单独跑（AiRuns，进程级），开了新对话旧的照样在后台跑完、存进它自己的记录。
+ */
+class AiSession(val id: String, var created: Long = 0L) {
+    val items = mutableStateListOf<ChatItem>()
+    /** 正在想 / 识别时的那句话；null = 空闲。 */
+    val busy = mutableStateOf<String?>(null)
+    var agent: AiAgent? = null
+}
+
+/** AI 助手的状态（进程内，收起面板不丢）。界面只显示当前这一段（cur），别的对话可能还在后台跑。 */
 object AiChat {
     val open = mutableStateOf(false)
     /** 从哪个标签页打开的：决定空状态的建议。 */
     val from = mutableStateOf("table")
-    val items = mutableStateListOf<ChatItem>()
-    val busy = mutableStateOf<String?>(null)
+    private fun newId() = "c" + System.currentTimeMillis().toString(36) + (100..999).random()
+    /** 现在显示的这段对话。 */
+    val cur = mutableStateOf(AiSession(newId()))
+    val items: androidx.compose.runtime.snapshots.SnapshotStateList<ChatItem> get() = cur.value.items
+    /** 当前这段对话在不在想（顶上的粉彩、主按钮的「停止」只看这一段）。 */
+    val busy: MutableState<String?> get() = cur.value.busy
     val toast = mutableStateOf<String?>(null)
     /** 提示条上带不带「撤销」（点了打开最后一批的撤销列表）。 */
     val toastUndo = mutableStateOf(false)
@@ -131,13 +146,32 @@ object AiChat {
     val recognized = mutableStateOf<List<JwCourse>?>(null)
     /** 正在回复哪一条（输入框上面的引用条）。 */
     val replyTo = mutableStateOf<ChatItem?>(null)
-    /** 现在这段对话在对话记录里的 id 和开始时间。 */
-    var convoId = newId(); private set
-    private var created = 0L
-    private fun newId() = "c" + System.currentTimeMillis().toString(36) + (100..999).random()
-    private var agent: AiAgent? = null
-    fun agent(c: android.content.Context): AiAgent = (agent ?: AiAgent(Ai.client(c)).also { agent = it }).also { it.client = Ai.client(c) }
-    fun reset() { items.clear(); agent?.reset(); toast.value = null; replyTo.value = null; lastBatch.value = null; convoId = newId(); created = 0L }
+    /** 现在这段对话在对话记录里的 id。 */
+    val convoId: String get() = cur.value.id
+
+    /** 进程级的 scope：请求不跟着面板 / 当前对话走（面板收起、开新对话都接着跑）。 */
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate)
+    val runs = AiRuns(scope)
+    /** 这次运行里打开过的对话（后台在跑的、卡片还能撤销的），按 id。 */
+    private val sessions = LinkedHashMap<String, AiSession>()
+
+    private fun agentOf(c: android.content.Context, s: AiSession): AiAgent = (s.agent ?: AiAgent(Ai.client(c)).also { s.agent = it }).also { it.client = Ai.client(c) }
+    fun agent(c: android.content.Context): AiAgent = agentOf(c, cur.value)
+
+    private fun keep(s: AiSession) {
+        sessions.remove(s.id); sessions[s.id] = s
+        // 只留最近的 20 段（在跑的、当前的不丢）
+        val extra = sessions.size - 20
+        if (extra > 0) sessions.values.filter { it !== cur.value && !runs.running(it.id) }.take(extra).forEach { sessions.remove(it.id) }
+    }
+    private fun switchTo(s: AiSession) {
+        if (cur.value.items.isNotEmpty() || runs.running(cur.value.id)) keep(cur.value)
+        cur.value = s
+        toast.value = null; toastUndo.value = false; replyTo.value = null; lastBatch.value = null
+    }
+
+    /** 新对话：马上换成一段空的；正在想的旧对话不停，在后台接着跑完、存进它自己的记录。 */
+    fun reset() { switchTo(AiSession(newId())) }
     fun show(tab: String) { from.value = tab; open.value = true }
 
     /** 引用某一条：用户 / AI 的话、确认卡片（改动标题）。出错和提示不能引用。 */
@@ -148,71 +182,114 @@ object AiChat {
         else -> null
     }?.takeIf { it.text.isNotBlank() }
 
-    /** 存进对话记录（有用户说过话才存）：每一步之后都调，杀掉进程也不丢。 */
-    fun persist(c: android.content.Context) {
-        if (items.none { it is ChatItem.User }) return
-        val now = System.currentTimeMillis(); if (created == 0L) created = now
-        val saved = items.map { ChatItem.saved(it) }
-        try { AiChatStore.put(c, AiConvo(convoId, created, now, AiConvos.title(saved), saved, agent?.history?.toList() ?: emptyList())) }
+    /** 存进对话记录（有用户说过话才存）：每一步之后都调，杀掉进程也不丢。s = 哪一段（默认当前这段）。 */
+    fun persist(c: android.content.Context, s: AiSession = cur.value) {
+        if (s.items.none { it is ChatItem.User }) return
+        val now = System.currentTimeMillis(); if (s.created == 0L) s.created = now
+        val saved = s.items.map { ChatItem.saved(it) }
+        try { AiChatStore.put(c, AiConvo(s.id, s.created, now, AiConvos.title(saved), saved, s.agent?.snapshot() ?: emptyList())) }
         catch (e: Throwable) { android.util.Log.w("ZhishiAi", "save chat failed", e) }
     }
 
-    /** 打开对话记录里的一段接着聊（正在想的时候不换）。 */
+    /** 打开对话记录里的一段接着聊（正在想也能换：在想的那段在后台接着跑）。还在内存里的（后台在跑、卡片能撤销）直接换回去。 */
     fun load(c: android.content.Context, id: String): Boolean {
         if (id == convoId && items.isNotEmpty()) return true
-        if (busy.value != null) return false
-        val cv = AiChatStore.get(c, id) ?: return false
+        val s = sessions[id] ?: run {
+            val cv = AiChatStore.get(c, id) ?: return false
+            AiSession(cv.id, cv.created).also { n ->
+                n.items.addAll(cv.items.map { ChatItem.restored(it) })
+                agentOf(c, n).restore(cv.history)
+            }
+        }
         persist(c)
-        items.clear(); items.addAll(cv.items.map { ChatItem.restored(it) })
-        agent(c).restore(cv.history)
-        convoId = cv.id; created = cv.created
-        toast.value = null; toastUndo.value = false; replyTo.value = null; lastBatch.value = null
+        switchTo(s)
         return true
     }
-    /** 对话记录里删掉了正在进行的这段：界面上也清空。 */
-    fun forget(id: String) { if (id == convoId) reset() }
+    /** 对话记录里删掉了一段：在跑就停掉（不再存回来）；是当前这段就清空。 */
+    fun forget(id: String) {
+        runs.stop(id); sessions.remove(id)
+        if (id == convoId) { cur.value.busy.value = null; switchTo(AiSession(newId())) }
+    }
+    /** 清空全部对话记录：全部停掉。 */
+    fun forgetAll() { runs.stopAll(); sessions.clear(); cur.value.busy.value = null; switchTo(AiSession(newId())) }
 
-    /** 发一句话（在协程里调）。带着引用时，发给模型的话前面加上引用的那条。 */
+    /** 停止当前这段对话（思考、回复、还没开始的改动）：马上回到空闲，可以接着打字 / 说话。 */
+    fun stop(c: android.content.Context) = stopSession(c, cur.value)
+
+    fun stopSession(c: android.content.Context, s: AiSession): Boolean {
+        if (s.busy.value == null && !runs.running(s.id)) return false
+        runs.stop(s.id)
+        s.busy.value = null
+        // 后台那条线程可能还在用旧的 agent：换一个新的（同样的历史 + 「停止了」），旧的随它去
+        val old = s.agent
+        if (old != null) s.agent = AiAgent(old.client).also { it.restore(old.snapshot()); it.noteStopped() }
+        s.items += ChatItem.Info(tr("已停止"))
+        persist(c, s)
+        return true
+    }
+
+    /** 发一句话（在协程里调，等这一轮跑完；请求本身跑在进程级的 scope 里，调用的协程取消了它也接着跑）。正在想就先停掉再发。 */
     suspend fun say(c: android.content.Context, text: String) {
-        val t = text.trim(); if (t.isEmpty() || busy.value != null) return
+        val t = text.trim(); if (t.isEmpty()) return
+        val s = cur.value
+        if (s.busy.value != null) stopSession(c, s)
         val q = replyTo.value?.let { quoteOf(it) }
         replyTo.value = null
-        items += ChatItem.User(t, quote = q)
+        s.items += ChatItem.User(t, quote = q)
         val content = AiConvos.quoteContext(t, q, Tr.lang)
-        run(c) { a, st, ap -> a.send(content, st, aiEnv(), Tr.lang, ap) }
+        launchRun(c, s) { a, st, ap, alive -> a.send(content, st, aiEnv(), Tr.lang, ap, alive) }?.join()
     }
     suspend fun retry(c: android.content.Context) {
-        if (busy.value != null) return
-        items.removeAll { it is ChatItem.Error }
-        run(c) { a, st, ap -> a.retry(st, aiEnv(), Tr.lang, ap) }
+        val s = cur.value
+        if (s.busy.value != null) return
+        s.items.removeAll { it is ChatItem.Error }
+        launchRun(c, s) { a, st, ap, alive -> a.retry(st, aiEnv(), Tr.lang, ap, alive) }?.join()
     }
     /**
-     * 跑一轮：模型调的工具马上写进存储（主线程，从当前真实状态出发、只动这批改过的东西），
+     * 跑一轮（进程级 scope，按对话 id）：模型调的工具马上写进存储（主线程，从当前真实状态出发、只动这批改过的东西），
      * 一轮结束后所有改动合成一批：对话里一张「已改好 N 处」卡片 + 提示条「已改好 N 处 · 撤销」（点开是自定义撤回列表）。
+     * 停了：不再出 AI 的话和出错，已经写进去的改动照样出卡片（能撤销）。
      */
-    private suspend fun run(c: android.content.Context, f: (AiAgent, AppState, (AiPlan) -> AppState?) -> List<AiAgent.Step>) {
-        if (!Ai.ready(c)) { items += ChatItem.Error(aiErrorText(AiError.NotConfigured("all")), false); persist(c); return }
-        busy.value = tr("正在想…")
-        val a = agent(c)
-        val apply: (AiPlan) -> AppState? = { plan -> try { CloudSync.onMain { AiUndo.applyNow(c, plan) } } catch (e: Throwable) { android.util.Log.w("ZhishiAi", "apply failed", e); null } }
-        val (before, steps) = withContext(Dispatchers.IO) {
-            val st = AiStateIO.read(c)
-            st to (try { f(a, st, apply) } catch (e: Throwable) { listOf(AiAgent.Step.Failed(e)) })
-        }
-        busy.value = null
-        for (s in steps) when (s) {
-            is AiAgent.Step.Text -> items += ChatItem.Bot(plain(s.text))
-            is AiAgent.Step.Applied -> {
-                val b = AiUndo.batch(s.edits, before)
-                items += ChatItem.Card(b, s.failed)
-                lastBatch.value = b
-                toast.value = b.title; toastUndo.value = true
-                if (s.edits.any { e -> e.after.values.any { it is Todo && it.remind && !it.done } }) wantNotify.value++
+    private fun launchRun(c0: android.content.Context, s: AiSession, f: (AiAgent, AppState, (AiPlan) -> AppState?, () -> Boolean) -> List<AiAgent.Step>): kotlinx.coroutines.Job? {
+        val c = c0.applicationContext ?: c0
+        if (!Ai.ready(c)) { s.items += ChatItem.Error(aiErrorText(AiError.NotConfigured("all")), false); persist(c, s); return null }
+        s.busy.value = tr("正在想…")
+        keep(s)
+        persist(c, s)   // 用户的话先存上：后台跑的时候在对话记录里就能看到
+        val a = agentOf(c, s)
+        return runs.start(s.id) { tok ->
+            val alive = { !tok.cancelled }
+            val apply: (AiPlan) -> AppState? = { plan ->
+                try { CloudSync.onMain { if (tok.cancelled) null else AiUndo.applyNow(c, plan) } }
+                catch (e: Throwable) { android.util.Log.w("ZhishiAi", "apply failed", e); null }
             }
-            is AiAgent.Step.Nav -> { Nav.open.value = s.dest; open.value = false }
-            is AiAgent.Step.Failed -> items += ChatItem.Error(aiErrorText(s.error), true)
+            val (before, steps) = withContext(Dispatchers.IO) {
+                AiCancel.current.set(tok)
+                try {
+                    val st = AiStateIO.read(c)
+                    st to (try { f(a, st, apply, alive) } catch (e: Throwable) { listOf(AiAgent.Step.Failed(e)) })
+                } finally { AiCancel.current.set(null) }
+            }
+            val stopped = tok.cancelled
+            val shown = s === cur.value
+            if (!stopped) s.busy.value = null
+            for (st in steps) when (st) {
+                is AiAgent.Step.Text -> if (!stopped) s.items += ChatItem.Bot(plain(st.text))
+                is AiAgent.Step.Applied -> {
+                    val b = AiUndo.batch(st.edits, before)
+                    val card = ChatItem.Card(b, st.failed)
+                    // 停了以后才回来的改动：放在「已停止」前面，并告诉模型（新的 agent 里没有这几次工具调用）
+                    val at = if (stopped) s.items.indexOfLast { it is ChatItem.Info }.takeIf { it >= 0 } ?: s.items.size else s.items.size
+                    s.items.add(at, card)
+                    if (stopped) s.agent?.noteStopped(b.entries.map { it.change.title })
+                    if (shown) { lastBatch.value = b; toast.value = b.title; toastUndo.value = true }
+                    if (st.edits.any { e -> e.after.values.any { it is Todo && it.remind && !it.done } }) wantNotify.value++
+                }
+                is AiAgent.Step.Nav -> if (!stopped && s === cur.value) { Nav.open.value = st.dest; open.value = false }
+                is AiAgent.Step.Failed -> if (!stopped) s.items += ChatItem.Error(aiErrorText(st.error), true)
+            }
+            persist(c, s)
         }
-        persist(c)
     }
 
     /** 打开撤销列表：card = 哪一批（默认最后一批）。 */
@@ -222,47 +299,67 @@ object AiChat {
         UndoCenter.open(b, pre)
     }
 
-    /** 撤销完了：告诉模型撤销了哪几项、更新卡片和提示条、存对话。 */
+    /** 撤销完了：告诉那段对话的模型撤销了哪几项、更新卡片和提示条、存对话（后台跑完的对话里的卡片也一样能撤销）。 */
     fun hookUndo(c: android.content.Context) {
         val ctx = c.applicationContext ?: c
         UndoCenter.after = { b, r ->
-            if (b.kind == UndoBatch.AI && r.done.isNotEmpty() && items.any { it is ChatItem.Card && it.batch === b }) {
-                agent?.noteUndo(r.done.sorted().map { b.entries[it].change.title })
-                toastUndo.value = b.left > 0
-                toast.value = UndoCenter.msg.value
-                persist(ctx)
+            val s = (listOf(cur.value) + sessions.values).firstOrNull { ss -> ss.items.any { it is ChatItem.Card && it.batch === b } }
+            if (b.kind == UndoBatch.AI && r.done.isNotEmpty() && s != null) {
+                s.agent?.noteUndo(r.done.sorted().map { b.entries[it].change.title })
+                if (s === cur.value) { toastUndo.value = b.left > 0; toast.value = UndoCenter.msg.value }
+                persist(ctx, s)
             }
         }
     }
     /** 回复里的 Markdown 粗体、标题符号去掉（界面是纯文字）。 */
     fun plain(t: String) = t.replace("**", "").replace(Regex("(?m)^#{1,6}\\s*"), "").trim()
 
-    /** 截图识别（导入菜单和对话里附图共用）。 */
+    /** 截图识别（导入菜单和对话里附图共用）。对话里的走这段对话的请求（能停、开新对话后在后台跑完）。 */
     suspend fun recognize(c: android.content.Context, uris: List<Uri>, inChat: Boolean): String? {
         if (!Ai.ready(c)) return aiErrorText(AiError.NotConfigured("all"))
-        busy.value = tr("正在识别课表…")
-        if (inChat) items += ChatItem.User(tr("[课表截图 ×{0}]", uris.size), uris.size)
-        val r = withContext(Dispatchers.IO) {
-            try {
-                val imgs = uris.take(6).mapNotNull { AiImages.load(c, it) }
-                if (imgs.isEmpty()) Result.failure(IllegalStateException(tr("图片打不开"))) else Result.success(AiVision.recognize(c, imgs))
-            } catch (e: Throwable) { Result.failure(e) }
+        if (!inChat) {
+            busy.value = tr("正在识别课表…")
+            val r = withContext(Dispatchers.IO) { readShots(c, uris) }
+            busy.value = null
+            val err = r.exceptionOrNull()?.let { if (it is IllegalStateException) it.message else aiErrorText(it, !Ai.hasVisionModel(c)) }
+            val out = r.getOrNull()
+            if (out != null && out.courses.isEmpty()) return tr("没认出课程，换一张更清楚、带星期表头的截图试试")
+            if (err != null) return err
+            recognized.value = out!!.courses
+            return null
         }
-        busy.value = null
-        val err = r.exceptionOrNull()?.let { if (it is IllegalStateException) it.message else aiErrorText(it, !Ai.hasVisionModel(c)) }
-        val out = r.getOrNull()
-        if (out != null && out.courses.isEmpty()) return tr("没认出课程，换一张更清楚、带星期表头的截图试试").also { if (inChat) { items += ChatItem.Error(it, false); persist(c) } }
-        if (err != null) { if (inChat) { items += ChatItem.Error(err, false); persist(c) }; return err }
-        out!!
-        if (inChat) {
-            agent(c).noteRecognition(out.courses.size, out.courses.map { it.name })
-            items += ChatItem.Info(tr("认出 {0} 节课，在导入预览里选「覆盖」或「追加」", out.courses.size) + if (out.dropped > 0) "；" + tr("{0} 条不完整的已跳过", out.dropped) else "")
-            persist(c)
-        }
-        recognized.value = out.courses
+        val s = cur.value
+        if (s.busy.value != null) stopSession(c, s)
+        s.busy.value = tr("正在识别课表…")
+        s.items += ChatItem.User(tr("[课表截图 ×{0}]", uris.size), uris.size)
+        keep(s)
+        runs.start(s.id) { tok ->
+            val r = withContext(Dispatchers.IO) { AiCancel.current.set(tok); try { readShots(c, uris) } finally { AiCancel.current.set(null) } }
+            if (tok.cancelled) return@start
+            s.busy.value = null
+            val err = r.exceptionOrNull()?.let { if (it is IllegalStateException) it.message else aiErrorText(it, !Ai.hasVisionModel(c)) }
+            val out = r.getOrNull()
+            when {
+                out != null && out.courses.isEmpty() -> s.items += ChatItem.Error(tr("没认出课程，换一张更清楚、带星期表头的截图试试"), false)
+                err != null -> s.items += ChatItem.Error(err, false)
+                else -> {
+                    out!!
+                    agentOf(c, s).noteRecognition(out.courses.size, out.courses.map { it.name })
+                    s.items += ChatItem.Info(tr("认出 {0} 节课，在导入预览里选「覆盖」或「追加」", out.courses.size) + if (out.dropped > 0) "；" + tr("{0} 条不完整的已跳过", out.dropped) else "")
+                    if (s === cur.value) recognized.value = out.courses
+                }
+            }
+            persist(c, s)
+        }.join()
         return null
     }
+
+    private fun readShots(c: android.content.Context, uris: List<Uri>) = try {
+        val imgs = uris.take(6).mapNotNull { AiImages.load(c, it) }
+        if (imgs.isEmpty()) Result.failure(IllegalStateException(tr("图片打不开"))) else Result.success(AiVision.recognize(c, imgs))
+    } catch (e: Throwable) { Result.failure(e) }
 }
+
 
 /** 底部导航条里 AI 入口的图标：两颗四角星（闪光）。 */
 @Composable
@@ -347,7 +444,8 @@ fun AiScreen(edge: Boolean, onBack: (() -> Unit)?, onClose: () -> Unit) {
         if (uris.isNotEmpty()) scope.launch { AiChat.recognize(c, uris, inChat = true) }
     }
     fun attach() = pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-    fun send(t: String) { if (t.isNotBlank() && AiChat.busy.value == null) { input = ""; scope.launch { AiChat.say(c, t) } } }
+    // 正在想的时候发新的：先停掉这一轮再发（say 里停）
+    fun send(t: String) { if (t.isNotBlank()) { input = ""; scope.launch { AiChat.say(c, t) } } }
     LaunchedEffect(items.size, AiChat.busy.value, Voice.active) { if (items.isNotEmpty()) { delay(50); list.animateScrollToItem(list.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1) } }
     LaunchedEffect(AiChat.toast.value) { if (AiChat.toast.value != null) { delay(if (AiChat.toastUndo.value) 10000 else 6000); AiChat.toast.value = null } }
     LaunchedEffect(AiChat.wantNotify.value) { if (AiChat.wantNotify.value > 0 && Build.VERSION.SDK_INT >= 33 && !TodoAlarm.canNotify(c)) perm.launch(Manifest.permission.POST_NOTIFICATIONS) }
@@ -479,7 +577,7 @@ private fun TypeLine(input: String, ready: Boolean, onChange: (String) -> Unit) 
 @Composable
 private fun Caption(input: String, ready: Boolean) {
     val t = when {
-        AiChat.busy.value != null -> AiChat.busy.value ?: tr("正在想…")
+        AiChat.busy.value != null -> (AiChat.busy.value ?: tr("正在想…")) + " · " + tr("点一下停止")
         Voice.refining.value -> tr("正在精修…")
         Voice.finishing.value -> tr("正在识别…")
         Voice.recording.value && Voice.armed.value -> tr("松开手指，取消这次输入")
@@ -495,7 +593,7 @@ private fun Caption(input: String, ready: Boolean) {
 
 /**
  * 半透明胶囊里的三个 66dp 圆：＋（识别截图）、墨色主按钮、✕（收起）。
- * 主按钮：有字 → ↑ 发送；在想 → 一个小方块（等它回完）；不然是麦克风：轻点开始说、再点结束；按住说、松开结束、上滑取消。
+ * 主按钮：有字 → ↑ 发送；在想 → 转圈 + 小方块（点了马上停止，按住不放 = 停止后接着说话；有字时是发送：先停再发）；不然是麦克风：轻点开始说、再点结束；按住说、松开结束、上滑取消。
  */
 @Composable
 private fun TideCapsule(input: String, edge: Boolean, onAttach: () -> Unit, onSend: () -> Unit, onClose: () -> Unit) {
@@ -528,9 +626,9 @@ private fun CentreButton(input: String, onSend: () -> Unit) {
     val sendNow by rememberUpdatedState(onSend)
     val busy = AiChat.busy.value != null
     val rec = Voice.recording.value
-    val mode = when { busy -> 2; rec || Voice.finishing.value -> 1; input.isNotBlank() -> 3; else -> 0 }   // 0 麦克风 1 在听 2 在想 3 发送
+    val mode = when { rec || Voice.finishing.value -> 1; input.isNotBlank() -> 3; busy -> 2; else -> 0 }   // 0 麦克风 1 在听 2 在想（点了停止）3 发送（在想也能发：先停再发）
     val pulse = rememberInfiniteTransition(label = "mic").animateFloat(1f, 1.07f, infiniteRepeatable(tween(560), RepeatMode.Reverse), label = "p")
-    Box(Modifier.size(66.dp).semantics { contentDescription = if (mode == 3) tr("发送") else tr("按住说话") }
+    Box(Modifier.size(66.dp).semantics { contentDescription = when (mode) { 3 -> tr("发送"); 2 -> tr("停止"); else -> tr("按住说话") } }
         .graphicsLayer { val k = if (rec) pulse.value else 1f; scaleX = k; scaleY = k }
         .clip(CircleShape).background(if (Voice.armed.value) Ivory.BLUSH else Ivory.button)
         .pointerInput(Unit) {
@@ -544,9 +642,18 @@ private fun CentreButton(input: String, onSend: () -> Unit) {
                     Voice.stop(commit = true)
                     return@awaitEachGesture
                 }
-                if (AiChat.busy.value != null || Voice.finishing.value) {
+                if (Voice.finishing.value) {
                     while (true) { val ev = awaitPointerEvent(); val ch = ev.changes.firstOrNull { it.id == down.id } ?: break; if (!ch.pressed) break; ch.consume() }
                     return@awaitEachGesture
+                }
+                // 在想 / 在回复、输入框是空的：按下去马上停止；一直按着不放 = 停止后接着按住说话
+                if (AiChat.busy.value != null && inputNow.isBlank()) {
+                    AiChat.stop(c)
+                    val released = withTimeoutOrNull(VoiceFlow.SHORT_MS) {
+                        while (true) { val ev = awaitPointerEvent(); val ch = ev.changes.firstOrNull { it.id == down.id } ?: break; if (!ch.pressed) break; ch.consume() }
+                        true
+                    }
+                    if (released != null) return@awaitEachGesture
                 }
                 if (inputNow.isNotBlank()) {
                     var up = false
@@ -556,7 +663,7 @@ private fun CentreButton(input: String, onSend: () -> Unit) {
                 }
                 val go = Voice.press(c)
                 when (go) {
-                    VoiceFlow.Press.START -> { Voice.prefix = inputNow; Voice.start(c) { toast(it) } }
+                    VoiceFlow.Press.START -> { AiChat.stop(c); Voice.prefix = inputNow; Voice.start(c) { toast(it) } }
                     VoiceFlow.Press.NEED_MODEL -> { Voice.hqOffered = true; Voice.dialog.value = Voice.offerDialog(c) ?: "model" }
                     VoiceFlow.Press.EXPLAIN_PERMISSION -> Voice.dialog.value = "perm"
                     VoiceFlow.Press.PERMISSION_BLOCKED -> Voice.dialog.value = "blocked"
@@ -587,7 +694,10 @@ private fun CentreButton(input: String, onSend: () -> Unit) {
         }, contentAlignment = Alignment.Center) {
         when (mode) {
             1 -> Box(Modifier.size(18.dp).clip(RoundedCornerShape(4.dp)).background(Ivory.onButton))
-            2 -> CircularProgressIndicator(Modifier.size(22.dp), color = Ivory.onButton, strokeWidth = 2.dp)
+            2 -> Box(contentAlignment = Alignment.Center) {   // 转圈 + 中间一个小方块 = 点了停止
+                CircularProgressIndicator(Modifier.size(30.dp), color = Ivory.onButton.copy(alpha = 0.7f), strokeWidth = 2.dp)
+                Box(Modifier.size(11.dp).clip(RoundedCornerShape(2.5.dp)).background(Ivory.onButton))
+            }
             3 -> ArrowUpGlyph(Ivory.onButton)
             else -> WaveGlyph(Ivory.onButton)
         }
