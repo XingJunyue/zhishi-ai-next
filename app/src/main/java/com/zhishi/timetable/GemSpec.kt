@@ -93,7 +93,7 @@ object GemSpec {
 
     /** 顶上那层的不透明度（颜色饱和 0.85）：顶上 ≈0.48，往下指数淡，屏高 60% 处归零。yt = 离顶的高度 / 屏高，think 0..1 淡入淡出。 */
     fun washAlpha(yt: Float, u: Float, think: Float, dark: Boolean): Float =
-        think.coerceIn(0f, 1f) * (if (dark) 0.22f else 0.48f) * exp(-max(yt - 0.1f, 0f) / 0.17f) * (1f - 0.15f * u) * (1f - ss(0.45f, 0.6f, yt))
+        think.coerceIn(0f, 1f) * (if (dark) 0.22f else 0.48f) * exp(-max(yt - 0.1f, 0f) / 0.21f) * (1f - 0.15f * u) * (1f - ss(0.45f, 0.6f, yt))
 
     /** 在想的粉彩淡入淡出（约 1.5 秒）。 */
     fun washFade(cur: Float, on: Boolean, dt: Float): Float {

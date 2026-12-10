@@ -125,7 +125,7 @@ class GemStyleTest {
         val top = GemSpec.washAlpha(0.05f, 0.3f, 1f, false)
         assertTrue(top in 0.35f..0.5f)
         assertTrue(GemSpec.washAlpha(0.3f, 0.3f, 1f, false) < top * 0.5f)
-        assertTrue(GemSpec.washAlpha(0.45f, 0.3f, 1f, false) < 0.08f)
+        assertTrue(GemSpec.washAlpha(0.45f, 0.3f, 1f, false) < 0.1f)
         assertEquals(0f, GemSpec.washAlpha(0.6f, 0.3f, 1f, false), 1e-6f)
         assertEquals(0f, GemSpec.washAlpha(0.05f, 0.3f, 0f, false), 1e-6f)
         assertTrue(GemSpec.washAlpha(0.05f, 0.3f, 1f, true) < top)
@@ -146,7 +146,7 @@ class GemStyleTest {
     }
 
     @Test fun shaderMatchesSpec() {
-        assertTrue(Gem.SRC.contains("think * (dark > 0.5 ? 0.22 : 0.48) * exp(-max(yt - 0.1, 0.0) / 0.17)"))
+        assertTrue(Gem.SRC.contains("think * (dark > 0.5 ? 0.22 : 0.48) * exp(-max(yt - 0.1, 0.0) / 0.21)"))
         assertTrue(Gem.SRC.contains("0.595 - t / 14.4"))
         // 着色器和 GemSpec 用同一组常数
         assertTrue(Gem.SRC.contains("(0.10 + 0.06 * e) + (0.02 + 0.035 * e)"))
