@@ -52,7 +52,7 @@ class GemStyleTest {
     @Test fun edgeIsWavyAndWrapsAround() {
         val e = 0.6f
         val ds = (0..400).map { GemSpec.edgeThick(it / 400f, 3f, e) }
-        assertTrue(ds.max() - ds.min() > 4f)                           // 不是等宽的线（dp）
+        assertTrue(ds.max() - ds.min() > 3f)                           // 不是等宽的线（dp）
         assertTrue(ds.all { it > 0f })
         assertEquals(GemSpec.edgeThick(0f, 3f, e), GemSpec.edgeThick(1f, 3f, e), 1e-3f) // 绕一圈首尾相接
         assertNotEquals(GemSpec.edgeThick(0.3f, 0f, e), GemSpec.edgeThick(0.3f, 2f, e), 1e-3f) // 在动
@@ -75,16 +75,65 @@ class GemStyleTest {
         assertTrue(GemSpec.field(0.5f, 0.5f, 3f, 1f) < 0.01f)
     }
 
-    @Test fun halftoneDotsFollowTheGlow() {
-        val p = 12f
-        assertTrue(GemSpec.dotRadius(1f, p) > 2.5f * GemSpec.dotRadius(0f, p))
-        assertTrue(GemSpec.dotRadius(1f, p) < p * 0.3f)                 // 点小、彼此分开（不是糊成一片）
-        assertEquals(0f, GemSpec.dotAlpha(0.01f), 1e-6f); assertEquals(1f, GemSpec.dotAlpha(0.5f), 1e-6f)
-        // 六角错位：相邻两行错开半格，点心离任何像素不超过一格
-        val o = FloatArray(2)
-        GemSpec.dotCenter(1f, 1f, p, o); val x0 = o[0]
-        GemSpec.dotCenter(1f, p * 0.866f + 1f, p, o); assertEquals(p / 2f, kotlin.math.abs(o[0] - x0) % p, 1e-3f)
-        for (x in 0..60) for (y in 0..60) { GemSpec.dotCenter(x * 0.7f, y * 0.7f, p, o); assertTrue(kotlin.math.hypot(o[0] - x * 0.7f, o[1] - y * 0.7f) <= p) }
+    @Test fun particlesDriftUpwardAndRideTheWave() {
+        // 着色器的格子模型：同一颗光点随时间往上走（30–60 dp/s 量级），还左右晃
+        val o = FloatArray(2); var found = 0
+        for (i in 0..30) for (L in 0 until GemSpec.P_LAYERS) {
+            if (!GemSpec.cellParticle(L, i, -3, 1f, 0.5f, o)) continue
+            val x0 = o[0]; val q0 = o[1]
+            assertTrue(GemSpec.cellParticle(L, i, -3, 1.1f, 0.5f, o))
+            assertEquals(GemSpec.pRise(L) * 0.1f, o[1] - q0, 1e-3f)          // 0.1 秒（动画时间）往上 pRise × 0.1 dp
+            assertNotEquals(x0, o[0], 1e-4f)
+            found++
+        }
+        assertTrue(found > 10)
+        for (L in 0 until GemSpec.P_LAYERS) assertTrue(GemSpec.pRise(L) * GemSpec.speed(GemSpec.Mode.IDLE) in 30f..75f)
+        // 粒子池（降级）：每颗位置随时间变，往上飘，飘到顶淡完后重新从光峰喷出
+        val p = FloatArray(4); var moved = 0; var rose = 0
+        for (k in 0 until 80) {
+            GemSpec.particle(k, 2f, p); val q0 = p[1]; val x0 = p[0]
+            GemSpec.particle(k, 2.15f, p)
+            if (p[1] != q0 || p[0] != x0) moved++
+            if (p[1] > q0) rose++
+            assertTrue(p[2] in 0.3f..1.5f); assertTrue(p[3] in 0f..1f)
+        }
+        assertEquals(80, moved); assertTrue(rose > 60)
+        // 越往上越淡：光峰附近最亮，P_TOP_DP 以上没有
+        assertTrue(GemSpec.pFade(5f) > GemSpec.pFade(60f)); assertTrue(GemSpec.pFade(60f) > GemSpec.pFade(120f))
+        assertEquals(0f, GemSpec.pFade(GemSpec.P_TOP_DP + 1f), 1e-6f); assertEquals(0f, GemSpec.pFade(-20f), 1e-6f)
+        // 整片随一道横向传播的波上下起伏（振幅几 dp 以上，波在走）
+        val wv = (0..100).map { GemSpec.pWave(it / 100f, 3f, 0.3f) }
+        assertTrue(wv.max() - wv.min() > 10f)
+        assertTrue(kotlin.math.abs(GemSpec.pWave(0.4f, 3f, 0.3f) - GemSpec.pWave(0.4f, 3.5f, 0.3f)) > 2f)
+        assertTrue(GemSpec.pDensity(1f) > GemSpec.pDensity(0.2f))
+    }
+
+    @Test fun thinkingShowsOnlyTheWash() {
+        assertEquals(0f, GemSpec.baseVisible(GemSpec.Mode.THINK), 0f)
+        assertEquals(1f, GemSpec.baseVisible(GemSpec.Mode.IDLE), 0f); assertEquals(1f, GemSpec.baseVisible(GemSpec.Mode.LISTEN), 0f)
+        // 进在想 ~0.5 秒淡出光边 / 粒子 / 底光，离开再淡回来
+        var v = 1f; repeat(6) { v = GemSpec.baseFade(v, true, 1f / 60) }; assertTrue(v in 0.3f..0.95f)
+        repeat(24) { v = GemSpec.baseFade(v, true, 1f / 60) }; assertTrue(v < 0.03f)
+        repeat(30) { v = GemSpec.baseFade(v, false, 1f / 60) }; assertTrue(v > 0.97f)
+        // 着色器里底部、光点、光边都乘 vis，vis 为 0 时不画那几块
+        assertTrue(Gem.SRC.contains("uniform float vis;"))
+        assertTrue(Gem.SRC.contains("yb < 0.42 && vis > 0.001")); assertTrue(Gem.SRC.contains("depth < maxD && vis > 0.001"))
+    }
+
+    @Test fun edgeBreathesWithNoiseBrighterLow() {
+        // 噪声：绕一圈首尾相接、处处连续（没有接缝）
+        for (t in listOf(0f, 3.3f, 17f)) {
+            assertEquals(GemSpec.edgeBreath(0f, t), GemSpec.edgeBreath(1f, t), 1e-4f)
+            for (k in 0..999) assertTrue(kotlin.math.abs(GemSpec.edgeBreath(k / 1000f, t) - GemSpec.edgeBreath((k + 1) / 1000f, t)) < 0.05f)
+            for (k in 0..999) assertTrue(kotlin.math.abs(GemSpec.edgeHue(k / 1000f, t) - GemSpec.edgeHue((k + 1) / 1000f, t)) < 0.05f)
+        }
+        // 不是匀速的规则正弦：同一点的呼吸随时间变化，步长不恒定
+        val series = (0..200).map { GemSpec.edgeBreath(0.3f, it * 0.25f) }
+        val steps = series.zipWithNext { a, b -> b - a }
+        assertTrue(series.max() - series.min() > 0.25f); assertTrue(steps.max() - steps.min() > 0.01f)
+        // 越往下越亮越厚
+        assertTrue(GemSpec.edgeLow(0f) > GemSpec.edgeLow(0.5f)); assertTrue(GemSpec.edgeLow(0.5f) > GemSpec.edgeLow(1f))
+        assertTrue(GemSpec.edgeThick(0.3f, 2f, 0.5f, 0f) > GemSpec.edgeThick(0.3f, 2f, 0.5f, 1f))
     }
 
     @Test fun colorsArePureNeverMuddy() {
@@ -102,7 +151,7 @@ class GemStyleTest {
         }
         // 光边几乎全是蓝紫 / 长春花紫（实测 239-256°）；点缀只有两小段：暖色、青；没有绿
         val hues = (0..2000).map { frac(GemSpec.edgeHue(it / 2000f, 2f)) }
-        assertTrue(hues.count { it in 0.64f..0.74f } > 1800)
+        assertTrue(hues.count { it in 0.64f..0.74f } > 1500)
         assertTrue(hues.any { it < 0.1f || it > 0.95f }); assertTrue(hues.any { it in 0.5f..0.56f })
         assertTrue(hues.none { it in 0.22f..0.45f })
         // 光边不刺眼：柔光中等饱和，亮线更接近白，深色底更淡
@@ -150,10 +199,13 @@ class GemStyleTest {
         assertTrue(Gem.SRC.contains("0.595 - t / 14.4"))
         // 着色器和 GemSpec 用同一组常数
         assertTrue(Gem.SRC.contains("(0.10 + 0.06 * e) + (0.02 + 0.035 * e)"))
-        assertTrue(Gem.SRC.contains("dp * (4.0 + 7.0 * (wv + bul)) * (0.7 + 0.6 * e)"))
-        assertTrue(Gem.SRC.contains("0.69 + 0.025 * sin")); assertTrue(Gem.SRC.contains("0.695 + 0.03 * sin")); assertTrue(Gem.SRC.contains("exp(-yb / 0.018)"))
-        assertTrue(Gem.SRC.contains("pitch * (0.07 + 0.17 * smoothstep(0.04, 0.85, g))"))
-        assertTrue(Gem.SRC.contains("float pitch = 4.4 * dp"))
+        assertTrue(Gem.SRC.contains("dp * (4.0 + 10.0 * br) * (0.7 + 0.6 * e) * (0.55 + 0.75 * lo)"))
+        assertTrue(Gem.SRC.contains("0.69 + 0.02 * (br - 0.5) + 0.36 * bump(s, accent(0.30, 0.012), 0.045) - 0.17 * bump(s, accent(0.80, 0.009), 0.035)"))
+        assertTrue(Gem.SRC.contains("0.695 + 0.03 * sin")); assertTrue(Gem.SRC.contains("exp(-yb / 0.018)"))
+        assertTrue(Gem.SRC.contains("0.65 * enoise(s, 0.11 * t, 7.0) + 0.35 * enoise(s + 0.37, 0.23 * t + 5.0, 17.0)"))
+        assertTrue(Gem.SRC.contains("(7.0 + 9.0 * e) * (0.65 * sin(TAU * (1.4 * u - 0.45 * t)) + 0.35 * sin(TAU * (2.6 * u + 0.3 * t) + 2.1))"))
+        assertTrue(Gem.SRC.contains("float cs = 9.0 + 3.5 * lf;")); assertTrue(Gem.SRC.contains("(50.0 + 18.0 * lf) * t"))
+        assertTrue(Gem.SRC.contains("<= 0.30 + 0.45 * e"))
         assertTrue(Gem.SRC.contains("yb < 0.42"))
         assertTrue(GemSpec.BOTTOM_AREA <= 0.42f)
     }

@@ -21,9 +21,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.ShaderBrush
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -35,10 +33,12 @@ import androidx.compose.ui.unit.dp
 // 界面布局和按钮还是 next-17 的「Ivory Tide」）：
 // 1. 底部的发光波浪：从屏幕底升起的一道柔和亮光（薰衣草 / 长春花紫，往上淡成奶白，只在最底下才到中等饱和），波峰左右起伏、慢慢走；
 //    最底下贴边一条很薄的彩色（青→绿→黄，约屏高 2%）沿底边漂。颜色按参考录屏逐像素实测取值。
-// 2. 波浪里的半调点阵：细密的六角错位小点（间距 4.4dp），只在光里出现，点的大小 / 亮度跟光强走，往上渐隐。
-//    浅色底上点是长春花紫、到了亮光里变白；深色底上是淡紫白。
-// 3. 四周的细亮光边：贴着屏幕边（圆角跟屏幕一样）一条清晰的亮线 + 往里的柔光，柔光厚度按正弦起伏；
-//    几乎全是蓝紫 / 长春花紫（中等饱和，亮线更接近白），只有一小段暖色（经玫瑰到琥珀）和一小段青沿边慢走。
+// 2. 往上飘的光点（gem-v3.1，用户说「粒子不动」「粒子本身也是波浪运动」）：大小不一的闪烁光点从光峰喷出，一边往上飘（空闲约 35–70 dp/s）
+//    一边左右晃、闪烁、淡出（光峰以上 ~150dp 淡完，越往上越稀）；整片光点和光峰跟着一道横向走的波上下起伏（GemSpec.pWave）。
+//    着色器：4 层格子，每格至多一颗（哈希决定有无 / 位置 / 大小 / 闪烁相位），每层按自己的速度往上滚；降级 Canvas 用一池粒子。
+// 3. 四周光边：贴着屏幕圆角的柔光 + 细亮线；厚度 / 亮度按沿边的平滑噪声慢慢「呼吸」（不是规则正弦），越往下越亮越厚、往上淡；
+//    几乎全是蓝紫，一团宽的暖色和一团青沿边忽快忽慢地走，过渡柔和没有分段。
+// 在想时光边、光点、底部光整体约 0.5 秒淡出，只留顶上粉彩；离开在想淡回来（GemSpec.baseFade）。
 // 颜色全部由「色相 + 饱和度、明度满」算（GemSpec.hsv，偏粉彩 = 往白走，不往灰走），不做蓝和黄 / 绿的低透明度混合（会在象牙底上发灰发霉）。
 // 4. 在想：从顶上垂下一层很淡的粉彩（白底上明度高、不发灰），整层一个色相慢慢循环 蓝→青→绿→黄→粉→紫→蓝（约 8 秒一圈），
 //    到屏高约 45% 淡成底色；进出「在想」时淡入淡出。深色底上更淡。
@@ -65,7 +65,22 @@ uniform float dark;
 uniform float maxD;
 uniform float gain;
 uniform float think;
+uniform float vis;
 const float TAU = 6.2831853;
+
+float hash(float2 c) { return fract(sin(c.x * 127.1 + c.y * 311.7) * 43758.547); }
+float enoise(float s, float y, float n) {
+  float x = fract(s) * n;
+  float ix = floor(x); float iy = floor(y); float fx = x - ix; float fy = y - iy;
+  float ux = fx * fx * (3.0 - 2.0 * fx); float uy = fy * fy * (3.0 - 2.0 * fy);
+  float i0 = mod(ix, n); float i1 = mod(ix + 1.0, n); float j0 = mod(iy, 251.0); float j1 = mod(iy + 1.0, 251.0);
+  float a = mix(hash(float2(i0, j0)), hash(float2(i1, j0)), ux);
+  float b = mix(hash(float2(i0, j1)), hash(float2(i1, j1)), ux);
+  return mix(a, b, uy);
+}
+float breath(float s) { return 0.65 * enoise(s, 0.11 * t, 7.0) + 0.35 * enoise(s + 0.37, 0.23 * t + 5.0, 17.0); }
+float accent(float base, float v) { return base + v * t + 0.05 * enoise(base, 0.07 * t, 5.0); }
+float pwave(float u) { return (7.0 + 9.0 * e) * (0.65 * sin(TAU * (1.4 * u - 0.45 * t)) + 0.35 * sin(TAU * (2.6 * u + 0.3 * t) + 2.1)); }
 
 float3 hsv(float h, float s, float v) {
   float3 p = abs(fract(fract(h) + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
@@ -116,41 +131,61 @@ half4 main(float2 p) {
     float wa = think * (dark > 0.5 ? 0.22 : 0.48) * exp(-max(yt - 0.1, 0.0) / 0.21) * (1.0 - 0.15 * u) * (1.0 - smoothstep(0.45, 0.6, yt));
     col = half4(hsv(0.595 - t / 14.4 - 0.06 * (u - 0.5), dark > 0.5 ? 0.6 : 0.85, 1.0) * wa, wa);
   }
-  // ---- 底部发光波浪 + 半调点阵 ----
-  if (yb < 0.42) {
-    float h = yb / max(crest(u), 0.02);
-    float g = exp(-h * h * 1.1) * (0.88 + 0.12 * sin(TAU * (2.3 * u - 0.6 * yb + 0.13 * t)));
+  // ---- 底部发光波浪 + 往上飘的光点（在想时整体淡出：vis）----
+  if (yb < 0.42 && vis > 0.001) {
+    float pw = pwave(u);
+    float cr = max(crest(u) + 0.5 * pw * dp / size.y, 0.02);
+    float h = yb / cr;
     float fill = exp(-h * h * 1.5);
     float dd = fract(u - (0.55 + 0.25 * sin(0.05 * TAU * t)) + 0.5) - 0.5;
     float strip = exp(-(dd / 0.24) * (dd / 0.24)) * exp(-yb / 0.018);
     float hue = 0.695 + 0.03 * sin(TAU * (1.3 * u + 0.05 * t)) - 0.50 * strip;
-    float fa = fill * (dark > 0.5 ? 0.9 : 0.92) * gain;
+    float fa = fill * (dark > 0.5 ? 0.9 : 0.92) * gain * vis;
     float bs = dark > 0.5 ? 0.10 + 0.50 * fill * fill : 0.08 + 0.38 * fill * fill;
     col = over(half4(hsv(hue, clamp(bs + 0.25 * strip, 0.0, 0.85), 1.0) * fa, fa), col);
-    // 六角错位点阵：离最近的点心多远
-    float pitch = 4.4 * dp; float ph = pitch * 0.866;
-    float row = floor(p.y / ph); float xo = mod(row, 2.0) * 0.5 * pitch;
-    float2 c = float2((floor((p.x - xo) / pitch) + 0.5) * pitch + xo, (row + 0.5) * ph);
-    float r = pitch * (0.07 + 0.17 * smoothstep(0.04, 0.85, g));
-    float m = clamp(r + 0.6 - length(p - c), 0.0, 1.0) * smoothstep(0.03, 0.22, g);
-    float w = dark > 0.5 ? 0.2 + 0.8 * smoothstep(0.0, 0.4, fill) : smoothstep(0.15, 0.55, fill);
-    float3 dc = mix(hsv(hue, dark > 0.5 ? 0.30 : 0.50, 1.0), float3(1.0), w);
-    float da = m * (dark > 0.5 ? 0.65 : 0.6) * gain;
-    col = over(half4(dc * da, da), col);
+    // 光点：随波的局部坐标（x dp，q = 光峰 + 粒子波以上多少 dp），4 层格子各自往上滚
+    float x = p.x / dp;
+    float q = (yb * size.y - crest(u) * size.y) / dp - pw;
+    if (q > -14.0 && q < 150.0) {
+      float w = dark > 0.5 ? 0.2 + 0.8 * smoothstep(0.0, 0.4, fill) : smoothstep(0.15, 0.55, fill);
+      float3 dc = mix(hsv(hue, dark > 0.5 ? 0.30 : 0.50, 1.0), float3(1.0), w);
+      float pa = 0.0;
+      for (int L = 0; L < 4; L++) {
+        float lf = float(L);
+        float cs = 9.0 + 3.5 * lf;
+        float qq = q + 12.0 - (50.0 + 18.0 * lf) * t;
+        float i = floor(x / cs); float j = floor(qq / cs);
+        float jw = mod(j, 251.0);
+        if (hash(float2(i + 17.0 * lf, jw)) <= 0.30 + 0.45 * e) {
+          float h2 = hash(float2(i + 3.1, jw + 7.7 * lf + 1.0)); float h3 = hash(float2(i + 9.4 * lf, jw - 4.2));
+          float h4 = hash(float2(i + 5.3, jw + 2.9 * lf));
+          float px = (i + 0.3 + 0.4 * h2) * cs + 0.12 * cs * sin(TAU * (0.35 * t + h3));
+          float py = (j + 0.3 + 0.4 * h3) * cs;
+          float d = length(float2(x - px, qq - py));
+          float r = 0.35 + 0.6 * h4 + 0.2 * e;
+          float m = clamp((r - d) * dp + 0.5, 0.0, 1.0) + 0.3 * exp(-d * d / (r * r * 5.0));
+          float qp = py - 12.0 + (50.0 + 18.0 * lf) * t;
+          float fd = smoothstep(-12.0, 4.0, qp) * exp(-max(qp, 0.0) / 55.0) * (1.0 - smoothstep(105.0, 150.0, qp));
+          float tw = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(TAU * ((0.6 + 1.2 * h2) * t + h4)), 2.0);
+          pa = max(pa, min(m, 1.0) * fd * tw);
+        }
+      }
+      float da = pa * (dark > 0.5 ? 0.8 : 0.85) * gain * vis;
+      col = over(half4(dc * da, da), col);
+    }
   }
-  // ---- 四周细亮光边 ----
+  // ---- 四周光边：贴屏幕圆角的柔光 + 细亮线；噪声呼吸，越往下越亮越厚，往上淡（在想时淡出）----
   float depth = max(-sd, 0.0);
-  if (depth < maxD) {
+  if (depth < maxD && vis > 0.001) {
     float s = perim(p);
-    float wv = 0.5 + 0.3 * sin(TAU * (5.0 * s + 0.11 * t)) + 0.2 * sin(TAU * (9.0 * s - 0.07 * t) + 1.7);
-    float bul = pow(max(0.0, sin(TAU * (2.0 * s - 0.05 * t))), 8.0) * (0.5 + 1.2 * e);
-    float th = dp * (4.0 + 7.0 * (wv + bul)) * (0.7 + 0.6 * e);
-    float eh = 0.69 + 0.025 * sin(TAU * (2.0 * s + 0.06 * t)) + 0.36 * bump(s, 0.30 + 0.03 * t, 0.018)
-      - 0.17 * bump(s, 0.80 + 0.025 * t, 0.015);
+    float br = breath(s);
+    float lo = 1.0 - clamp(yb, 0.0, 1.0); lo = 0.35 + 0.65 * lo * lo;
+    float th = dp * (4.0 + 10.0 * br) * (0.7 + 0.6 * e) * (0.55 + 0.75 * lo);
+    float eh = 0.69 + 0.02 * (br - 0.5) + 0.36 * bump(s, accent(0.30, 0.012), 0.045) - 0.17 * bump(s, accent(0.80, 0.009), 0.035);
     float fade = 1.0 - smoothstep(maxD * 0.6, maxD, depth);
-    float ba = exp(-depth / max(th, 1.0)) * 0.55 * gain * fade;
+    float ba = exp(-depth / max(th, 1.0)) * 0.55 * gain * fade * lo * (0.75 + 0.5 * br) * vis;
     col = over(half4(hsv(eh, dark > 0.5 ? 0.50 : 0.45, 1.0) * ba, ba), col);
-    float ra = exp(-depth / (1.1 * dp)) * 0.95;
+    float ra = exp(-depth / (1.1 * dp)) * (0.5 + 0.45 * lo) * vis;
     col = over(half4(hsv(eh, dark > 0.5 ? 0.25 : 0.35, 1.0) * ra, ra), col);
   }
   return col * inside;
@@ -171,6 +206,7 @@ internal fun GemAura(tide: Tide, edge: Boolean, modifier: Modifier) {
     val time = remember { mutableFloatStateOf(3f) }
     val energy = remember { mutableFloatStateOf(GemSpec.energyTarget(tide.mode(), 0f)) }
     val think = remember { mutableFloatStateOf(if (tide == Tide.THINK) 1f else 0f) }
+    val vis = remember { mutableFloatStateOf(GemSpec.baseVisible(tide.mode())) }
     val tideNow by rememberUpdatedState(tide)
     // 前台才动
     val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
@@ -192,6 +228,7 @@ internal fun GemAura(tide: Tide, edge: Boolean, modifier: Modifier) {
                 time.floatValue += dt * sp
                 energy.floatValue = GemSpec.approach(energy.floatValue, GemSpec.energyTarget(m, Voice.level.floatValue), dt)
                 think.floatValue = GemSpec.washFade(think.floatValue, m == GemSpec.Mode.THINK, dt)
+                vis.floatValue = GemSpec.baseFade(vis.floatValue, m == GemSpec.Mode.THINK, dt)
             }
         }
     }
@@ -211,6 +248,7 @@ internal fun GemAura(tide: Tide, edge: Boolean, modifier: Modifier) {
         val t = time.floatValue
         val e = energy.floatValue
         val th = if (moving) think.floatValue else if (tide == Tide.THINK) 1f else 0f
+        val vs = if (moving) vis.floatValue else GemSpec.baseVisible(tide.mode())
         val corner = (cornerPx ?: (if (edge) 36.dp else 20.dp).toPx()).coerceAtMost(minOf(size.width, size.height) / 2f)
         val gain = GemSpec.gain(dark, e)
         val maxD = minOf(GemSpec.EDGE_DP.dp.toPx(), size.width / 2f, size.height / 2f)
@@ -225,24 +263,27 @@ internal fun GemAura(tide: Tide, edge: Boolean, modifier: Modifier) {
                 shader.setFloatUniform("maxD", maxD)
                 shader.setFloatUniform("gain", gain)
                 shader.setFloatUniform("think", th)
+                shader.setFloatUniform("vis", vs)
                 val b = ShaderBrush(shader)
                 // 只在底部 40% 和上 / 左 / 右三条边带里跑（互不重叠）
                 val y0 = size.height * (1f - GemSpec.BOTTOM_AREA)
-                drawRect(b, Offset(0f, y0), Size(size.width, size.height - y0))
-                drawRect(b, Offset.Zero, Size(size.width, maxD))
-                drawRect(b, Offset(0f, maxD), Size(maxD, y0 - maxD))
-                drawRect(b, Offset(size.width - maxD, maxD), Size(maxD, y0 - maxD))
-                // 在想时中间那块也跑（顶上那层粉彩）
-                if (th > 0.001f) drawRect(b, Offset(maxD, maxD), Size(size.width - 2 * maxD, y0 - maxD))
+                if (vs > 0.001f) {
+                    drawRect(b, Offset(0f, y0), Size(size.width, size.height - y0))
+                    drawRect(b, Offset.Zero, Size(size.width, maxD))
+                    drawRect(b, Offset(0f, maxD), Size(maxD, y0 - maxD))
+                    drawRect(b, Offset(size.width - maxD, maxD), Size(maxD, y0 - maxD))
+                    // 在想时中间那块也跑（顶上那层粉彩）
+                    if (th > 0.001f) drawRect(b, Offset(maxD, maxD), Size(size.width - 2 * maxD, y0 - maxD))
+                } else if (th > 0.001f) drawRect(b, Offset.Zero, Size(size.width, size.height * 0.62f)) // 在想：只有顶上粉彩
             }.onFailure { Gem.shaderBroken = true; Log.w("ZhishiGem", "shader draw", it) }.isSuccess
             if (ok) return@Canvas
         }
-        gemFallback(t, e, corner, gain, dark, th)
+        gemFallback(t, e, corner, gain, dark, th, vs)
     }
 }
 
-/** 没有着色器时：渐变光带 + 底边一团纯色 + drawPoints 点阵 + 三层渐变描边。 */
-private fun DrawScope.gemFallback(t: Float, e: Float, corner: Float, gain: Float, dark: Boolean, think: Float) {
+/** 没有着色器时：顶上粉彩 + 渐变光带 + 底边一团纯色 + 一池往上飘、随波起伏的光点 + 按噪声呼吸的渐变描边（vis：在想时淡出）。 */
+private fun DrawScope.gemFallback(t: Float, e: Float, corner: Float, gain: Float, dark: Boolean, think: Float, vis: Float) {
     val w = size.width; val h = size.height
     fun hc(hue: Float, s: Float, a: Float) = Color(GemSpec.argb(hue, s, 1f, a.coerceIn(0f, 1f)))
     // 在想：顶上一层粉彩，整层一个色相慢慢转
@@ -251,41 +292,38 @@ private fun DrawScope.gemFallback(t: Float, e: Float, corner: Float, gain: Float
         drawRect(Brush.verticalGradient(*listOf(0f, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f).map { y -> y to hc(wh, ws, GemSpec.washAlpha(y, 0.4f, think, dark)) }.toTypedArray(),
             startY = 0f, endY = h * 0.6f), Offset.Zero, Size(w, h * 0.6f))
     }
-    // 光带：整条宽的竖向渐变（顶上完全透明，没有硬边；起伏由点阵表现），高度跟最高的波峰走
+    if (vis <= 0.001f) return
+    val g = gain * vis
+    // 光带：整条宽的竖向渐变（顶上完全透明，没有硬边），高度跟最高的波峰走
     var crestMax = 0f
     for (j in 0..24) crestMax = maxOf(crestMax, GemSpec.crest(j / 24f, t, e))
     val hiTop = h - crestMax * 1.6f * h
     drawRect(Brush.verticalGradient(
-        0f to hc(0.695f, 0.1f, 0f), 0.5f to hc(0.695f, if (dark) 0.22f else 0.17f, 0.35f * gain), 1f to hc(0.695f, if (dark) 0.6f else 0.46f, 0.9f * gain), startY = hiTop, endY = h),
+        0f to hc(0.695f, 0.1f, 0f), 0.5f to hc(0.695f, if (dark) 0.22f else 0.17f, 0.35f * g), 1f to hc(0.695f, if (dark) 0.6f else 0.46f, 0.9f * g), startY = hiTop, endY = h),
         Offset(0f, hiTop), Size(w, h - hiTop))
-    // 底边漂着的一团：黄 → 绿 → 青 → 透明（相邻两色都是纯色，不发灰）
+    // 底边漂着的一团：黄 → 绿 → 青 → 透明
     val bc = Offset(GemSpec.blobCenter(t) * w, h); val br = w * 0.12f
-    drawCircle(Brush.radialGradient(0f to hc(0.18f, 0.7f, 0.7f * gain), 0.4f to hc(0.33f, 0.65f, 0.45f * gain), 1f to hc(0.5f, 0.6f, 0f), center = bc, radius = br), br, bc)
-    // 点阵（比着色器稀一点）
-    val pitch = (GemSpec.PITCH_DP * 1.4f).dp.toPx(); val ph = pitch * 0.866f
-    val buckets = Array(4) { ArrayList<Offset>() }
-    var row = 0
-    var y = h - ph * 0.5f
-    while (y > h * (1f - GemSpec.BOTTOM_AREA)) {
-        var x = if (row % 2 == 1) pitch else pitch * 0.5f
-        val yb = (h - y) / h
-        while (x < w) {
-            val g = GemSpec.field(x / w, yb, t, e)
-            if (GemSpec.dotAlpha(g) > 0.15f) buckets[(g * 4f).toInt().coerceIn(0, 3)].add(Offset(x, y))
-            x += pitch
-        }
-        y -= ph; row++
+    drawCircle(Brush.radialGradient(0f to hc(0.18f, 0.7f, 0.7f * g), 0.4f to hc(0.33f, 0.65f, 0.45f * g), 1f to hc(0.5f, 0.6f, 0f), center = bc, radius = br), br, bc)
+    // 光点池：每颗按自己的速度从光峰往上飘、左右晃、闪烁、淡出；整片跟着粒子波上下起伏
+    val dp1 = 1.dp.toPx(); val o = FloatArray(4)
+    val n = (70 + 60 * e).toInt()
+    val base = if (dark) hc(0.695f, 0.3f, 1f) else hc(0.695f, 0.5f, 1f)
+    for (k in 0 until n) {
+        GemSpec.particle(k, t, o)
+        if (o[3] < 0.02f) continue
+        val u = o[0]
+        val y = h - GemSpec.crest(u, t, e) * h - (GemSpec.pWave(u, t, e) + o[1]) * dp1
+        val c = if (o[1] < 10f && !dark) Color.White else base
+        drawCircle(c.copy(alpha = (o[3] * 0.85f * g).coerceIn(0f, 1f)), o[2] * dp1, Offset(u * w, y))
     }
-    for ((i, pts) in buckets.withIndex()) if (pts.isNotEmpty()) {
-        val g = (i + 0.5f) / 4f
-        val c = if (dark) hc(0.695f, 0.30f - 0.2f * g, 0.65f * gain) else if (g > 0.5f) Color.White.copy(alpha = 0.6f * gain) else hc(0.695f, 0.5f, 0.6f * gain)
-        drawPoints(pts, PointMode.Points, c, strokeWidth = 2f * GemSpec.dotRadius(g, pitch / 1.4f), cap = StrokeCap.Round)
-    }
-    // 光边：扫描渐变（颜色按 GemSpec.edgeHue 沿边走），粗淡 → 细亮三层，往里收
-    val stops = (0..36).map { k -> val s = k / 36f; s to hc(GemSpec.edgeHue(s, t), if (dark) 0.4f else 0.45f, 1f) }
+    // 光边：扫描渐变（颜色按 GemSpec.edgeHue 沿边走，噪声呼吸），粗淡 → 细亮三层；底下再加一层竖向渐变让下半段更亮
+    val stops = (0..48).map { k -> val s = k / 48f; s to hc(GemSpec.edgeHue(s, t), if (dark) 0.4f else 0.45f, 0.75f + 0.25f * GemSpec.edgeBreath(s, t)) }
     val sweep = Brush.sweepGradient(*stops.toTypedArray(), center = Offset(w / 2f, h / 2f))
-    for ((sw, a) in listOf(18.dp.toPx() * (0.7f + 0.6f * e) to 0.16f * gain, 7.dp.toPx() to 0.3f * gain, 2.dp.toPx() to 0.9f)) {
+    for ((sw, a) in listOf(18.dp.toPx() * (0.7f + 0.6f * e) to 0.14f * g, 7.dp.toPx() to 0.26f * g, 2.dp.toPx() to 0.75f * vis)) {
         val i = sw / 2f
         drawRoundRect(sweep, Offset(i, i), Size(w - sw, h - sw), CornerRadius((corner - i).coerceAtLeast(0f)), alpha = a, style = Stroke(sw))
     }
+    val lowW = 14.dp.toPx() * (0.7f + 0.6f * e)
+    drawRoundRect(Brush.verticalGradient(0f to Color.Transparent, 0.5f to hc(0.69f, 0.45f, 0.08f * g), 1f to hc(0.69f, 0.45f, 0.28f * g)),
+        Offset(lowW / 2, lowW / 2), Size(w - lowW, h - lowW), CornerRadius((corner - lowW / 2).coerceAtLeast(0f)), style = Stroke(lowW))
 }

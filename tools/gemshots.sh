@@ -6,7 +6,9 @@ P=com.zhishi.timetable.ai.next
 A=com.zhishi.timetable.MainActivity
 O=gemshots; mkdir -p $O
 hook() { adb shell am start -n $P/$A "$@" > /dev/null; }
-burst() { sleep "${2:-3}"; for k in 1 2 3; do adb exec-out screencap -p > "$O/$1-$k.png"; sleep 0.4; done; }
+burst() { sleep "${2:-3}"; for k in 1 2 3; do adb exec-out screencap -p > "$O/$1-$k.png"; sleep 0.4; done; rec "$1"; }
+# 录 3 秒屏（看粒子 / 光边逐帧怎么动，CI 外面抽帧拼对比图）
+rec() { adb shell screenrecord --time-limit 3 --bit-rate 12000000 /sdcard/rec.mp4 > /dev/null 2>&1; adb pull /sdcard/rec.mp4 "$O/$1.mp4" > /dev/null 2>&1; adb shell rm -f /sdcard/rec.mp4; }
 adb wait-for-device
 for i in $(seq 1 90); do [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ] && break; sleep 2; done
 adb shell settings put global hide_error_dialogs 1
