@@ -93,6 +93,8 @@ class VoiceEngineTest {
         for (e in listOf(2, 5, 6, 7, 13)) assertFalse("$e", VoiceFlow.sysFailover(e, gotText = true, speechBegan = true, readyMs = 4000, stopRequested = false))
         // 没有麦克风权限：换了也一样
         assertFalse(VoiceFlow.sysFailover(9, false, false, null, false))
+        // 应用自己有麦克风权限：是识别服务没权限，换下一个
+        assertTrue(VoiceFlow.sysFailover(9, false, false, null, false, appHasMic = true))
         // 用户已经点了结束：不再换
         assertFalse(VoiceFlow.sysFailover(5, false, false, null, stopRequested = true))
         // 「没听到」：一直没 ready / 刚 ready 就报 → 服务没在听，换；听了一阵、或者已经听到说话声 → 用户真没说 / 没认出，不换

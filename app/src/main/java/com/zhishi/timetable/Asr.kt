@@ -290,10 +290,11 @@ object VoiceFlow {
      * 「没听到」但其实开始听了一阵（用户真没说话，或者说了话服务没认出来）。
      * readyMs = 从 onReadyForSpeech 到报错过了多久（null = 一直没 ready）。
      */
-    fun sysFailover(code: Int, gotText: Boolean, speechBegan: Boolean, readyMs: Long?, stopRequested: Boolean): Boolean = when {
+    fun sysFailover(code: Int, gotText: Boolean, speechBegan: Boolean, readyMs: Long?, stopRequested: Boolean, appHasMic: Boolean = false): Boolean = when {
         gotText || stopRequested -> false
         code == NO_RESPONSE -> true
-        sysErr(code) == SysErr.PERMISSION -> false
+        // 9：我们自己有麦克风权限时，是识别服务那边没权限 / 不让第三方用（小米等常见），换下一个
+        sysErr(code) == SysErr.PERMISSION -> appHasMic
         sysErr(code) == SysErr.QUIET -> !speechBegan && (readyMs == null || readyMs < QUIET_GRACE_MS)
         else -> true
     }

@@ -501,7 +501,7 @@ object Voice {
             lastCode = error
             Log.w(TAG, "system asr error $error from ${name()}")
             val readyMs = if (readyAt < 0) null else SystemClock.elapsedRealtime() - readyAt
-            if (!cancel && VoiceFlow.sysFailover(error, gotText, began, readyMs, stopReq)) {
+            if (!cancel && VoiceFlow.sysFailover(error, gotText, began, readyMs, stopReq, appHasMic = granted(c))) {
                 // 这个服务一个字都没出就坏了（国内连不上谷歌等）：换下一个
                 partial = ""
                 if (!startNext()) exhausted()
