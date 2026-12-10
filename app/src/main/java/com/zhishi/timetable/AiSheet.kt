@@ -567,7 +567,7 @@ private fun CentreButton(input: String, onSend: () -> Unit) {
                 val go = Voice.press(c)
                 when (go) {
                     VoiceFlow.Press.START -> { Voice.prefix = inputNow; Voice.start(c) { toast(it) } }
-                    VoiceFlow.Press.NEED_MODEL -> Voice.dialog.value = "model"
+                    VoiceFlow.Press.NEED_MODEL -> Voice.dialog.value = Voice.offerDialog(c) ?: "model"
                     VoiceFlow.Press.EXPLAIN_PERMISSION -> Voice.dialog.value = "perm"
                     VoiceFlow.Press.PERMISSION_BLOCKED -> Voice.dialog.value = "blocked"
                     VoiceFlow.Press.UNSUPPORTED -> toast(tr("这台手机用不了离线语音输入"))
@@ -606,6 +606,10 @@ private fun CentreButton(input: String, onSend: () -> Unit) {
         "model" -> VoiceModelDialog(onClose = { Voice.dialog.value = null }, onReady = {
             Voice.dialog.value = null
             if (Voice.perm(c) == MicPerm.GRANTED) toast(tr("语音模型已就绪，轻点主按钮说话")) else Voice.dialog.value = "perm"
+        })
+        "models" -> VoiceModelsDialog(onClose = { Voice.dialog.value = null }, onReady = {
+            Voice.dialog.value = null
+            if (Voice.perm(c) == MicPerm.GRANTED) toast(tr("高精度识别模型已就绪，轻点主按钮说话")) else Voice.dialog.value = "perm"
         })
         "perm" -> VoiceAskDialog(tr("使用麦克风"), if (Voice.engine(c) == VoiceFlow.Engine.SYSTEM) tr("说话时，知时 AI 要用麦克风录音，由手机系统的语音识别转成文字（有的手机会联网识别）。知时 AI 不保存录音。")
             else tr("说话时，知时 AI 要用麦克风录音。声音只在这台手机上离线转成文字，不会上传，也不保存录音。"), tr("继续"),

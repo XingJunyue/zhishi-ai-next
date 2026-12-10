@@ -71,7 +71,10 @@ object TwoPass {
     /** 至少 0.3 秒的声音才值得重认。 */
     const val MIN_SAMPLES = 16000 * 3 / 10
     fun use(hqOn: Boolean, hqReady: Boolean, samples: Int): Boolean = hqOn && hqReady && samples >= MIN_SAMPLES
+    /** SenseVoice 认出字就整段替换掉小模型的字（准确优先）；只有它出错（null）或认成空的才留小模型的。 */
     fun pick(streaming: String, refined: String?): String = refined?.trim()?.takeIf { it.isNotEmpty() } ?: streaming
+    /** 「高精度识别」开关：没动过（prefs 里没有）= 开；用户自己关过就按用户的。 */
+    fun hqOn(stored: Boolean?): Boolean = stored ?: true
 }
 
 /** 一次 HTTP 下载的响应：length < 0 = 服务器没给长度。 */
@@ -306,6 +309,24 @@ object VoiceFlow {
         modelReady -> Exhausted.OFFLINE
         else -> Exhausted.NEED_MODEL
     }
+
+    /**
+     * 要用离线识别时，提示下载哪些模型：BASE = 只缺小模型（原来的框），HQ = 小模型有了、缺高精度模型，
+     * BOTH = 都缺（开着高精度识别），NONE = 不用提示（都有了，或者手机用不了离线识别）。
+     * 用户自己关了高精度识别就不提它。
+     */
+    enum class Offer { NONE, BASE, HQ, BOTH }
+    fun offlineOffer(offlineOk: Boolean, baseReady: Boolean, hqOn: Boolean, hqReady: Boolean): Offer {
+        val needHq = hqOn && !hqReady
+        return when {
+            !offlineOk -> Offer.NONE
+            !baseReady -> if (needHq) Offer.BOTH else Offer.BASE
+            needHq -> Offer.HQ
+            else -> Offer.NONE
+        }
+    }
+    /** 对应 Voice.dialog 的值：BASE 用原来的「model」框，HQ / BOTH 用「models」框。 */
+    fun offerDialog(o: Offer): String? = when (o) { Offer.NONE -> null; Offer.BASE -> "model"; else -> "models" }
 
     /** 系统识别的错误码（排查用）："（错误码 5）"。 */
     fun codeTag(code: Int): String = tr("（错误码 {0}）", code)

@@ -125,8 +125,13 @@ object Voice {
     fun hqInstaller(c: Context, fetch: AsrFetch = HttpFetch) = AsrInstaller(File(c.filesDir, SenseVoiceSpec.DIR), fetch,
         SenseVoiceSpec.SHA256, SenseVoiceSpec.SIZE, SenseVoiceSpec.UNPACKED, SenseVoiceSpec.FILES)
     fun hqInstalled(c: Context): Boolean = hqInstaller(c).installed()
-    /** 「高精度识别」开关（prefs voice 的 hq，默认关）。 */
-    fun hqOn(c: Context): Boolean = try { prefs(c).getBoolean("hq", false) } catch (x: ClassCastException) { false }
+    /** 「高精度识别」开关（prefs voice 的 hq）：用户没动过就是开；自己关过就按用户的。 */
+    fun hqOn(c: Context): Boolean = try {
+        val p = prefs(c)
+        TwoPass.hqOn(if (p.contains("hq")) p.getBoolean("hq", true) else null)
+    } catch (x: ClassCastException) { TwoPass.hqOn(null) }
+    /** 现在要离线识别时该弹哪个下载框（null = 不用弹）。 */
+    fun offerDialog(c: Context): String? = VoiceFlow.offerDialog(VoiceFlow.offlineOffer(engineOk, installed(c), hqOn(c), hqInstalled(c)))
     fun setHq(c: Context, on: Boolean) { prefs(c).edit().putBoolean("hq", on).apply(); hqVer.value++; if (on && !hqInstalled(c)) downloadHq(c) }
     @Volatile private var cancelHq = false
     fun downloadHq(c: Context, fetch: AsrFetch = HttpFetch, urls: List<String> = SenseVoiceSpec.urls()) {
@@ -466,8 +471,9 @@ object Voice {
             sysBroken = true
             val tag = VoiceFlow.codeTag(lastCode)
             when (VoiceFlow.sysExhausted(engineOk, installed(c))) {
-                VoiceFlow.Exhausted.OFFLINE -> err(tr("系统语音识别用不了，已改用离线识别，再点一下说话") + tag)
-                VoiceFlow.Exhausted.NEED_MODEL -> { err(tr("系统语音识别用不了，先下载离线语音模型，下载好再点一下说话") + tag); dialog.value = "model" }
+                // 改用离线：高精度模型没下就问要不要下（准得多、带标点），下好之前先用小模型
+                VoiceFlow.Exhausted.OFFLINE -> { err(tr("系统语音识别用不了，已改用离线识别，再点一下说话") + tag); offerDialog(c)?.let { dialog.value = it } }
+                VoiceFlow.Exhausted.NEED_MODEL -> { err(tr("系统语音识别用不了，先下载离线语音模型，下载好再点一下说话") + tag); dialog.value = offerDialog(c) ?: "model" }
                 VoiceFlow.Exhausted.NONE -> err(tr("系统语音识别用不了") + tag)
             }
             finish()
@@ -540,7 +546,7 @@ object Voice {
             if (s.begin()) return
             // 一个都起不来：这次运行里改用离线的
             sys = null; sysBroken = true
-            if (!engineOk || !installed(c)) { recording.value = false; onError(tr("系统语音识别用不了")); return }
+            if (!engineOk || !installed(c)) { recording.value = false; onError(tr("系统语音识别用不了")); offerDialog(c)?.let { dialog.value = it }; return }
         }
         val s = Session(c.applicationContext, onError)
         session = s
@@ -641,6 +647,59 @@ fun VoiceModelDialog(onClose: () -> Unit, onReady: () -> Unit) {
         dismissButton = { if (s.busy) DialogText(tr("取消下载"), strong = false) { Voice.cancelDownload() } else DialogText(tr("取消"), strong = false, onClose) })
 }
 
+/**
+ * 改用离线识别时的下载框：缺高精度模型（SenseVoice，准得多、带标点）就提示下载，小模型也没有就一起下。
+ * 下好之前小模型照样能用；下载在后台进行，可以收起。
+ */
+@Composable
+fun VoiceModelsDialog(onClose: () -> Unit, onReady: () -> Unit) {
+    val c = LocalContext.current
+    val b = Voice.dl.value
+    val h = Voice.hqDl.value
+    val baseHas = remember(Voice.ver.value, b.phase) { Voice.installed(c) }
+    val hqHas = remember(Voice.hqVer.value, h.phase) { Voice.hqInstalled(c) }
+    // 打开时缺哪些：决定标题和说明（下着下着装好了也不变）
+    val needBase = remember { !Voice.installed(c) }
+    val needHq = remember { !Voice.hqInstalled(c) }
+    LaunchedEffect(baseHas, hqHas) { if (baseHas && hqHas) onReady() }
+    val busy = b.busy || h.busy
+    val failed = (needBase && !baseHas && b.phase == AsrDl.Phase.FAILED) || (needHq && !hqHas && h.phase == AsrDl.Phase.FAILED)
+    AlertDialog(onDismissRequest = onClose, containerColor = Color.Transparent, tonalElevation = 0.dp, shape = DialogShape, modifier = dialogGlass(),
+        title = { Text(if (needBase) tr("下载语音模型") else tr("下载高精度识别模型"), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = C.Ink) },
+        text = {
+            Column {
+                Text(if (needBase) tr("系统语音识别用不了，改用手机上的离线识别。要先下载中文语音模型（{0}）；同时下载高精度识别模型（{1}）后，说完会用 SenseVoice 把整段重认一遍，准得多，还带标点。高精度模型下好之前先用普通识别。建议连上 Wi-Fi 再下载。",
+                        AsrSpec.mb(AsrSpec.SIZE), AsrSpec.mb(SenseVoiceSpec.SIZE))
+                    else tr("现在用的是手机上的离线识别。下载高精度识别模型（{0}）后，说完会用 SenseVoice 把整段重认一遍，准得多，还带标点。下好之前先用普通识别。建议连上 Wi-Fi 再下载。", AsrSpec.mb(SenseVoiceSpec.SIZE)),
+                    fontSize = 14.sp, color = C.Soft, lineHeight = 20.sp)
+                if (needBase && !baseHas && b.phase != AsrDl.Phase.IDLE) DlLine(tr("语音模型："), b, asrProgressText(b))
+                if (needHq && !hqHas && h.phase != AsrDl.Phase.IDLE) DlLine(tr("高精度模型："), h, if (h.phase == AsrDl.Phase.FAILED) asrErrorText(h.error) else hqProgressText(h))
+                if (needBase && baseHas && !hqHas && h.busy)
+                    Text(tr("普通识别已经能用了，高精度模型还在后台下载，可以先收起"), fontSize = 13.sp, color = C.Soft, lineHeight = 18.sp, modifier = Modifier.padding(top = 8.dp))
+            }
+        },
+        confirmButton = {
+            if (busy) DialogText(tr("收起"), strong = true, onClose)
+            else DialogText(if (failed) tr("重试") else tr("下载"), strong = true) {
+                if (!Voice.installed(c)) Voice.download(c)
+                if (!Voice.hqInstalled(c)) Voice.downloadHq(c)
+            }
+        },
+        dismissButton = {
+            if (busy) DialogText(tr("取消下载"), strong = false) { Voice.cancelDownload(); Voice.cancelHqDownload() }
+            else DialogText(tr("取消"), strong = false, onClose)
+        })
+}
+
+/** 下载框里一个模型的进度：进度条 + 一行字。 */
+@Composable
+private fun DlLine(label: String, s: AsrDl, text: String) {
+    Spacer(Modifier.height(12.dp))
+    if (s.busy) LinearProgressIndicator(progress = { if (s.phase == AsrDl.Phase.DOWNLOADING) s.fraction else 1f }, color = C.Ink, trackColor = C.Track,
+        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)))
+    Text(label + text, fontSize = 13.sp, color = if (s.phase == AsrDl.Phase.FAILED) C.ClayDeep else C.Soft, lineHeight = 18.sp, modifier = Modifier.padding(top = 6.dp))
+}
+
 @Composable
 fun VoiceAskDialog(title: String, body: String, yes: String, onYes: () -> Unit, onNo: () -> Unit) {
     AlertDialog(onDismissRequest = onNo, containerColor = Color.Transparent, tonalElevation = 0.dp, shape = DialogShape, modifier = dialogGlass(),
@@ -705,7 +764,7 @@ private fun HqVoiceSettings() {
     val bytes = remember(v, has) { if (has) Voice.hqInstaller(c).bytes() else 0L }
     var confirm by remember { mutableStateOf(false) }
     Spacer(Modifier.height(14.dp))
-    Toggle(tr("高精度识别"), tr("说完后用 SenseVoice 大模型把整段再认一遍，更准，还会加标点。要另外下载约 {0} 的模型，也只在手机上运行。", AsrSpec.mb(SenseVoiceSpec.SIZE)), on) { Voice.setHq(c, it) }
+    Toggle(tr("高精度识别"), tr("手机自带的语音识别用不了时，会改用手机上的离线识别；打开高精度识别，说完再用 SenseVoice 大模型把整段重认一遍，离线结果准得多，还带标点。要另外下载约 {0} 的模型，只在手机上运行。默认打开。", AsrSpec.mb(SenseVoiceSpec.SIZE)), on) { Voice.setHq(c, it) }
     val status = when {
         has -> tr("高精度模型已下载（{0}）", AsrSpec.mb(bytes))
         s.busy -> hqProgressText(s)
