@@ -248,10 +248,12 @@ class TodoTest {
 
     /** 知时 AI Next：新功能指引只有这一版的改版说明；教程里不再提皮肤。 */
     @Test fun whatsNewIsTheNextRedesign() {
-        assertEquals(listOf("gem3", "nano", "jwai", "next1"), Tour.WHATS_NEW.map { it.id })
+        assertEquals(listOf("aistop", "gem3", "nano", "jwai", "next1"), Tour.WHATS_NEW.map { it.id })
+        val stop = Tour.WHATS_NEW.first().pages.joinToString { it.title + it.body }
+        assertTrue(stop.contains("停") && stop.contains("新对话") && stop.contains("后台") && !stop.contains("Gemini"))
         val n = Tour.WHATS_NEW.first { it.id == "nano" }.pages.joinToString { it.title + it.body }
         assertTrue(n.contains("Fun-ASR-Nano") && n.contains("1010 MB") && n.contains("离线识别"))
-        val g = Tour.WHATS_NEW.first().pages.joinToString { it.title + it.body }
+        val g = Tour.WHATS_NEW.first { it.id == "gem3" }.pages.joinToString { it.title + it.body }
         assertTrue(g.contains("光点") && g.contains("光边") && g.contains("粉彩") && !g.contains("Gemini"))
         val j = Tour.WHATS_NEW.first { it.id == "jwai" }.pages.joinToString { it.title + it.body }
         assertTrue(j.contains("AI 帮我找课表") && j.contains("密码框") && j.contains("重新查看新手引导"))
