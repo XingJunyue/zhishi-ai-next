@@ -112,7 +112,7 @@ half4 main(float2 p) {
     float g = exp(-h * h * 1.1) * (0.88 + 0.12 * sin(TAU * (2.3 * u - 0.6 * yb + 0.13 * t)));
     float fill = exp(-h * h * 1.5);
     float dd = fract(u - (0.55 + 0.25 * sin(0.05 * TAU * t)) + 0.5) - 0.5;
-    float hue = 0.70 + 0.035 * sin(TAU * (1.3 * u + 0.05 * t)) - 0.50 * exp(-(dd / 0.2) * (dd / 0.2)) * exp(-yb / 0.04);
+    float hue = 0.70 + 0.035 * sin(TAU * (1.3 * u + 0.05 * t)) - 0.50 * exp(-(dd / 0.24) * (dd / 0.24)) * exp(-yb / 0.06);
     float fa = fill * (dark > 0.5 ? 0.9 : 0.92) * gain;
     col = half4(hsv(hue, clamp(0.30 + 0.55 * fill, 0.0, 1.0), 1.0) * fa, fa);
     // 六角错位点阵：离最近的点心多远
@@ -132,11 +132,11 @@ half4 main(float2 p) {
     float s = perim(p);
     float wv = 0.5 + 0.3 * sin(TAU * (5.0 * s + 0.11 * t)) + 0.2 * sin(TAU * (9.0 * s - 0.07 * t) + 1.7);
     float bul = pow(max(0.0, sin(TAU * (2.0 * s - 0.05 * t))), 8.0) * (0.5 + 1.2 * e);
-    float th = dp * (5.0 + 9.0 * (wv + bul)) * (0.7 + 0.6 * e);
-    float eh = 0.645 + 0.05 * sin(TAU * (2.0 * s + 0.06 * t)) + 0.33 * bump(s, 0.30 + 0.03 * t, 0.035)
-      - 0.30 * bump(s, 0.62 - 0.02 * t, 0.04) + 0.50 * bump(s, 0.88 + 0.025 * t, 0.03);
+    float th = dp * (4.0 + 7.0 * (wv + bul)) * (0.7 + 0.6 * e);
+    float eh = 0.645 + 0.05 * sin(TAU * (2.0 * s + 0.06 * t)) + 0.33 * bump(s, 0.30 + 0.03 * t, 0.022)
+      - 0.30 * bump(s, 0.62 - 0.02 * t, 0.025) + 0.50 * bump(s, 0.88 + 0.025 * t, 0.02);
     float fade = 1.0 - smoothstep(maxD * 0.6, maxD, depth);
-    float ba = exp(-depth / max(th, 1.0)) * 0.62 * gain * fade;
+    float ba = exp(-depth / max(th, 1.0)) * 0.55 * gain * fade;
     col = over(half4(hsv(eh, 0.8, 1.0) * ba, ba), col);
     float ra = exp(-depth / (1.1 * dp)) * 0.95;
     col = over(half4(hsv(eh, dark > 0.5 ? 0.55 : 0.85, 1.0) * ra, ra), col);

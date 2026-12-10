@@ -40,12 +40,14 @@ hook --ez aisheet true; burst idle 4
 hook --ez aisheet true --es asrpartial "周四的物理挪到周五" --ez asrarmed false --ef asrlevel 0.85; burst listen 3
 hook --ez asrstop true; sleep 1
 hook --ez aisheet true --es aibusy "正在想…"; burst think 3
-hook --es aibusy ""; sleep 1
+hook --es aibusy none; sleep 1
 hook --ei mode 2; sleep 2
 hook --ez aisheet true; burst dark-idle 4
 hook --ez aisheet true --es asrpartial "周四的物理挪到周五" --ef asrlevel 0.85; burst dark-listen 3
 hook --ez asrstop true; sleep 1
-hook --ei mode 1
+hook --ei mode 1; sleep 2
+# 没有着色器的降级（API < 33 的样子）
+hook --ez aisheet true --ez gemfallback true; burst fallback 3
 kill $FA 2>/dev/null
 adb logcat -d | grep -i "ZhishiGem\|RuntimeShader\|SkSL\|AGSL" > $O/gem-log.txt
 adb logcat -d -b crash > $O/crash.txt

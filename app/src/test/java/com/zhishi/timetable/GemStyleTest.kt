@@ -112,7 +112,7 @@ class GemStyleTest {
     @Test fun shaderMatchesSpec() {
         // 着色器和 GemSpec 用同一组常数
         assertTrue(Gem.SRC.contains("(0.10 + 0.06 * e) + (0.02 + 0.035 * e)"))
-        assertTrue(Gem.SRC.contains("dp * (5.0 + 9.0 * (wv + bul)) * (0.7 + 0.6 * e)"))
+        assertTrue(Gem.SRC.contains("dp * (4.0 + 7.0 * (wv + bul)) * (0.7 + 0.6 * e)"))
         assertTrue(Gem.SRC.contains("0.645 + 0.05 * sin"))
         assertTrue(Gem.SRC.contains("pitch * (0.07 + 0.17 * smoothstep(0.04, 0.85, g))"))
         assertTrue(Gem.SRC.contains("float pitch = 4.4 * dp"))

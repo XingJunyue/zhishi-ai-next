@@ -156,8 +156,10 @@ object TestHooks {
      *  --ez asrdelete true / --ez asrstate true
      */
     private fun voice(c: Context, i: Intent) {
-        // --es aibusy 文字：假装 AI 正在想（动效截图）；空字符串收起
-        i.getStringExtra("aibusy")?.let { AiChat.busy.value = it.ifEmpty { null } }
+        // --es aibusy 文字：假装 AI 正在想（动效截图）；none 收起
+        i.getStringExtra("aibusy")?.let { AiChat.busy.value = if (it == "none") null else it }
+        // --ez gemfallback true：动效改走没有着色器的 Canvas 降级（截图看老系统的样子）
+        if (i.getBooleanExtra("gemfallback", false)) Gem.shaderBroken = true
         if (i.getBooleanExtra("asrdelete", false)) Voice.delete(c)
         if (i.hasExtra("asrprog")) Voice.dl.value = AsrDl(AsrDl.Phase.DOWNLOADING, i.getIntExtra("asrprog", 0) * 1_000_000L, AsrSpec.SIZE, 1)
         if (i.getBooleanExtra("asrdialog", false)) { AiChat.show(i.getStringExtra("aitab") ?: "table"); Voice.dialog.value = "model" }

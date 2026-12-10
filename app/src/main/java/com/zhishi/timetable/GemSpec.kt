@@ -72,8 +72,8 @@ object GemSpec {
     /** 底部光的色相：主体蓝紫（0.70），最底下一团沿「青→绿→黄」走（色相往下减，不穿过灰）。 */
     fun bottomHue(u: Float, yb: Float, t: Float): Float {
         val d = fract(u - blobCenter(t) + 0.5f) - 0.5f
-        val bump = exp(-(d / 0.2f).pow(2))
-        val strip = exp(-yb / 0.04f)
+        val bump = exp(-(d / 0.24f).pow(2))
+        val strip = exp(-yb / 0.06f)
         return 0.70f + 0.035f * sin(TAU * (1.3f * u + 0.05f * t)) - 0.50f * bump * strip
     }
 
@@ -126,15 +126,15 @@ object GemSpec {
     fun edgeThick(s: Float, t: Float, e: Float): Float {
         val wv = 0.5f + 0.3f * sin(TAU * (5f * s + 0.11f * t)) + 0.2f * sin(TAU * (9f * s - 0.07f * t) + 1.7f)
         val bul = max(0f, sin(TAU * (2f * s - 0.05f * t))).pow(8) * (0.5f + 1.2f * e)
-        return (5f + 9f * (wv + bul)) * (0.7f + 0.6f * e)
+        return (4f + 7f * (wv + bul)) * (0.7f + 0.6f * e)
     }
 
     private fun bump(s: Float, c: Float, w: Float): Float { val d = fract(s - c + 0.5f) - 0.5f; return exp(-(d / w).pow(2)) }
 
     /** 光边色相：蓝为主（0.645 ≈ #4285F4 一带），三段短的纯色沿边慢慢走：红（经品红）、绿（经青）、黄（经品红→红→橙）。 */
     fun edgeHue(s: Float, t: Float): Float =
-        0.645f + 0.05f * sin(TAU * (2f * s + 0.06f * t)) + 0.33f * bump(s, 0.30f + 0.03f * t, 0.035f) -
-            0.30f * bump(s, 0.62f - 0.02f * t, 0.04f) + 0.50f * bump(s, 0.88f + 0.025f * t, 0.03f)
+        0.645f + 0.05f * sin(TAU * (2f * s + 0.06f * t)) + 0.33f * bump(s, 0.30f + 0.03f * t, 0.022f) -
+            0.30f * bump(s, 0.62f - 0.02f * t, 0.025f) + 0.50f * bump(s, 0.88f + 0.025f * t, 0.02f)
 
     /** 整体强度：深色背景上同样的光更刺眼，稍压；能量越高越亮。 */
     fun gain(dark: Boolean, e: Float): Float = (if (dark) 0.9f else 1f) * (0.75f + 0.25f * e.coerceIn(0f, 1f))
