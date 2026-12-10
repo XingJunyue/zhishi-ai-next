@@ -69,13 +69,18 @@ object GemSpec {
     /** 底部那团会走的彩色（绿→黄）的中心，0..1 横向。 */
     fun blobCenter(t: Float): Float = 0.55f + 0.25f * sin(0.05f * TAU * t)
 
-    /** 底部光的色相：主体蓝紫（0.70），最底下一团沿「青→绿→黄」走（色相往下减，不穿过灰）。 */
-    fun bottomHue(u: Float, yb: Float, t: Float): Float {
+    /** 底边那条彩色的强度 0..1：只贴着最底下（约屏高 2%），横向一团。 */
+    fun bottomStrip(u: Float, yb: Float, t: Float): Float {
         val d = fract(u - blobCenter(t) + 0.5f) - 0.5f
-        val bump = exp(-(d / 0.24f).pow(2))
-        val strip = exp(-yb / 0.06f)
-        return 0.70f + 0.035f * sin(TAU * (1.3f * u + 0.05f * t)) - 0.50f * bump * strip
+        return exp(-(d / 0.24f).pow(2)) * exp(-yb / 0.018f)
     }
+
+    /** 底部光的色相：主体薰衣草 / 长春花紫（0.695 ≈ 250°），最底下那条沿「青→绿→黄」走（色相往下减，不穿过灰）。 */
+    fun bottomHue(u: Float, yb: Float, t: Float): Float =
+        0.695f + 0.03f * sin(TAU * (1.3f * u + 0.05f * t)) - 0.50f * bottomStrip(u, yb, t)
+
+    /** 底部光的饱和度：上面淡成奶白，只在最底下到中等（≈0.6，录屏实测 HSL 饱和 55-65%），彩色条再加一点。fill = glow。 */
+    fun bottomSat(fill: Float, strip: Float): Float = (0.10f + 0.50f * fill * fill + 0.25f * strip).coerceIn(0f, 0.85f)
 
     /** 点阵：六角错位格子里离 (x, y) 最近那个点的中心（像素）。 */
     fun dotCenter(x: Float, y: Float, pitch: Float, out: FloatArray) {
@@ -131,10 +136,13 @@ object GemSpec {
 
     private fun bump(s: Float, c: Float, w: Float): Float { val d = fract(s - c + 0.5f) - 0.5f; return exp(-(d / w).pow(2)) }
 
-    /** 光边色相：蓝为主（0.645 ≈ #4285F4 一带），三段短的纯色沿边慢慢走：红（经品红）、绿（经青）、黄（经品红→红→橙）。 */
+    /** 光边色相：几乎全是蓝紫 / 长春花紫（0.69 ≈ 248°，录屏实测 239-256°），两小段点缀沿边慢慢走：暖色（经玫瑰到琥珀）、青。 */
     fun edgeHue(s: Float, t: Float): Float =
-        0.645f + 0.05f * sin(TAU * (2f * s + 0.06f * t)) + 0.33f * bump(s, 0.30f + 0.03f * t, 0.022f) -
-            0.30f * bump(s, 0.62f - 0.02f * t, 0.025f) + 0.50f * bump(s, 0.88f + 0.025f * t, 0.02f)
+        0.69f + 0.025f * sin(TAU * (2f * s + 0.06f * t)) + 0.36f * bump(s, 0.30f + 0.03f * t, 0.018f) -
+            0.17f * bump(s, 0.80f + 0.025f * t, 0.015f)
+
+    /** 光边饱和度（柔光 / 亮线）：中等，亮线更接近白；深色底更淡。 */
+    fun edgeSat(dark: Boolean, line: Boolean): Float = if (line) (if (dark) 0.25f else 0.45f) else (if (dark) 0.50f else 0.55f)
 
     /** 整体强度：深色背景上同样的光更刺眼，稍压；能量越高越亮。 */
     fun gain(dark: Boolean, e: Float): Float = (if (dark) 0.9f else 1f) * (0.75f + 0.25f * e.coerceIn(0f, 1f))

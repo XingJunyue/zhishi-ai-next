@@ -33,12 +33,13 @@ import androidx.compose.ui.unit.dp
 // ======================================================================
 // AI 助手的全屏动效（gem-v3；用户给的 Gemini 全屏光效录屏只当动效参考，不用 Google 的标志、图标或任何素材，
 // 界面布局和按钮还是 next-17 的「Ivory Tide」）：
-// 1. 底部的发光波浪：从屏幕底升起的一道柔和亮光（蓝紫，越往下越饱和），波峰左右起伏、慢慢走；最底下一团纯色（青→绿→黄）沿底边漂。
+// 1. 底部的发光波浪：从屏幕底升起的一道柔和亮光（薰衣草 / 长春花紫，往上淡成奶白，只在最底下才到中等饱和），波峰左右起伏、慢慢走；
+//    最底下贴边一条很薄的彩色（青→绿→黄，约屏高 2%）沿底边漂。颜色按参考录屏逐像素实测取值。
 // 2. 波浪里的半调点阵：细密的六角错位小点（间距 4.4dp），只在光里出现，点的大小 / 亮度跟光强走，往上渐隐。
-//    浅色底上点是紫色、到了亮光里变白；深色底上是亮白。
+//    浅色底上点是长春花紫、到了亮光里变白；深色底上是淡紫白。
 // 3. 四周的细亮光边：贴着屏幕边（圆角跟屏幕一样）一条清晰的亮线 + 往里的柔光，柔光厚度按正弦起伏；
-//    蓝为主，红 / 绿 / 黄是几小段纯色沿边走。
-// 颜色全部「色相 → 满饱和」算（GemSpec.hsv），不做蓝和黄 / 绿的低透明度混合（会在象牙底上发灰发霉）。
+//    几乎全是蓝紫 / 长春花紫（中等饱和，亮线更接近白），只有一小段暖色（经玫瑰到琥珀）和一小段青沿边慢走。
+// 颜色全部由「色相 + 饱和度、明度满」算（GemSpec.hsv，偏粉彩 = 往白走，不往灰走），不做蓝和黄 / 绿的低透明度混合（会在象牙底上发灰发霉）。
 // 空闲平静（能量 0.2、走得慢），在听更强、跟麦克风音量（Voice.level），在想走得更快。
 // API 33+ 用 AGSL 着色器（只在底部 40% 和四条边带里跑）；更老的 / 着色器出错时用 Canvas：渐变光带 + drawPoints 点阵 + 渐变描边。
 // 都画在内容后面、不接触摸；只在 AI 面板打开且 App 在前台时逐帧动；系统「去除动画」时画一帧静止的。纯数值在 GemSpec（单测 GemStyleTest）。
@@ -111,9 +112,10 @@ half4 main(float2 p) {
     float g = exp(-h * h * 1.1) * (0.88 + 0.12 * sin(TAU * (2.3 * u - 0.6 * yb + 0.13 * t)));
     float fill = exp(-h * h * 1.5);
     float dd = fract(u - (0.55 + 0.25 * sin(0.05 * TAU * t)) + 0.5) - 0.5;
-    float hue = 0.70 + 0.035 * sin(TAU * (1.3 * u + 0.05 * t)) - 0.50 * exp(-(dd / 0.24) * (dd / 0.24)) * exp(-yb / 0.06);
+    float strip = exp(-(dd / 0.24) * (dd / 0.24)) * exp(-yb / 0.018);
+    float hue = 0.695 + 0.03 * sin(TAU * (1.3 * u + 0.05 * t)) - 0.50 * strip;
     float fa = fill * (dark > 0.5 ? 0.9 : 0.92) * gain;
-    col = half4(hsv(hue, clamp(0.30 + 0.55 * fill, 0.0, 1.0), 1.0) * fa, fa);
+    col = half4(hsv(hue, clamp(0.10 + 0.50 * fill * fill + 0.25 * strip, 0.0, 0.85), 1.0) * fa, fa);
     // 六角错位点阵：离最近的点心多远
     float pitch = 4.4 * dp; float ph = pitch * 0.866;
     float row = floor(p.y / ph); float xo = mod(row, 2.0) * 0.5 * pitch;
@@ -121,7 +123,7 @@ half4 main(float2 p) {
     float r = pitch * (0.07 + 0.17 * smoothstep(0.04, 0.85, g));
     float m = clamp(r + 0.6 - length(p - c), 0.0, 1.0) * smoothstep(0.03, 0.22, g);
     float w = dark > 0.5 ? 0.2 + 0.8 * smoothstep(0.0, 0.4, fill) : smoothstep(0.15, 0.55, fill);
-    float3 dc = mix(hsv(hue, dark > 0.5 ? 0.45 : 0.75, 1.0), float3(1.0), w);
+    float3 dc = mix(hsv(hue, dark > 0.5 ? 0.30 : 0.50, 1.0), float3(1.0), w);
     float da = m * (dark > 0.5 ? 0.65 : 0.6) * gain;
     col = over(half4(dc * da, da), col);
   }
@@ -132,13 +134,13 @@ half4 main(float2 p) {
     float wv = 0.5 + 0.3 * sin(TAU * (5.0 * s + 0.11 * t)) + 0.2 * sin(TAU * (9.0 * s - 0.07 * t) + 1.7);
     float bul = pow(max(0.0, sin(TAU * (2.0 * s - 0.05 * t))), 8.0) * (0.5 + 1.2 * e);
     float th = dp * (4.0 + 7.0 * (wv + bul)) * (0.7 + 0.6 * e);
-    float eh = 0.645 + 0.05 * sin(TAU * (2.0 * s + 0.06 * t)) + 0.33 * bump(s, 0.30 + 0.03 * t, 0.022)
-      - 0.30 * bump(s, 0.62 - 0.02 * t, 0.025) + 0.50 * bump(s, 0.88 + 0.025 * t, 0.02);
+    float eh = 0.69 + 0.025 * sin(TAU * (2.0 * s + 0.06 * t)) + 0.36 * bump(s, 0.30 + 0.03 * t, 0.018)
+      - 0.17 * bump(s, 0.80 + 0.025 * t, 0.015);
     float fade = 1.0 - smoothstep(maxD * 0.6, maxD, depth);
     float ba = exp(-depth / max(th, 1.0)) * 0.55 * gain * fade;
-    col = over(half4(hsv(eh, 0.8, 1.0) * ba, ba), col);
+    col = over(half4(hsv(eh, dark > 0.5 ? 0.50 : 0.55, 1.0) * ba, ba), col);
     float ra = exp(-depth / (1.1 * dp)) * 0.95;
-    col = over(half4(hsv(eh, dark > 0.5 ? 0.55 : 0.85, 1.0) * ra, ra), col);
+    col = over(half4(hsv(eh, dark > 0.5 ? 0.25 : 0.45, 1.0) * ra, ra), col);
   }
   return col * inside;
 }
@@ -231,11 +233,11 @@ private fun DrawScope.gemFallback(t: Float, e: Float, corner: Float, gain: Float
     for (j in 0..24) crestMax = maxOf(crestMax, GemSpec.crest(j / 24f, t, e))
     val hiTop = h - crestMax * 1.6f * h
     drawRect(Brush.verticalGradient(
-        0f to hc(0.70f, 0.3f, 0f), 0.5f to hc(0.70f, 0.45f, 0.35f * gain), 1f to hc(0.70f, 0.85f, 0.9f * gain), startY = hiTop, endY = h),
+        0f to hc(0.695f, 0.1f, 0f), 0.5f to hc(0.695f, 0.22f, 0.35f * gain), 1f to hc(0.695f, 0.6f, 0.9f * gain), startY = hiTop, endY = h),
         Offset(0f, hiTop), Size(w, h - hiTop))
     // 底边漂着的一团：黄 → 绿 → 青 → 透明（相邻两色都是纯色，不发灰）
-    val bc = Offset(GemSpec.blobCenter(t) * w, h); val br = w * 0.24f
-    drawCircle(Brush.radialGradient(0f to hc(0.18f, 0.9f, 0.85f * gain), 0.4f to hc(0.33f, 0.85f, 0.6f * gain), 1f to hc(0.5f, 0.8f, 0f), center = bc, radius = br), br, bc)
+    val bc = Offset(GemSpec.blobCenter(t) * w, h); val br = w * 0.12f
+    drawCircle(Brush.radialGradient(0f to hc(0.18f, 0.7f, 0.7f * gain), 0.4f to hc(0.33f, 0.65f, 0.45f * gain), 1f to hc(0.5f, 0.6f, 0f), center = bc, radius = br), br, bc)
     // 点阵（比着色器稀一点）
     val pitch = (GemSpec.PITCH_DP * 1.4f).dp.toPx(); val ph = pitch * 0.866f
     val buckets = Array(4) { ArrayList<Offset>() }
@@ -253,11 +255,11 @@ private fun DrawScope.gemFallback(t: Float, e: Float, corner: Float, gain: Float
     }
     for ((i, pts) in buckets.withIndex()) if (pts.isNotEmpty()) {
         val g = (i + 0.5f) / 4f
-        val c = if (dark) hc(0.70f, 0.35f - 0.25f * g, 0.65f * gain) else if (g > 0.5f) Color.White.copy(alpha = 0.6f * gain) else hc(0.70f, 0.75f, 0.6f * gain)
+        val c = if (dark) hc(0.695f, 0.30f - 0.2f * g, 0.65f * gain) else if (g > 0.5f) Color.White.copy(alpha = 0.6f * gain) else hc(0.695f, 0.5f, 0.6f * gain)
         drawPoints(pts, PointMode.Points, c, strokeWidth = 2f * GemSpec.dotRadius(g, pitch / 1.4f), cap = StrokeCap.Round)
     }
     // 光边：扫描渐变（颜色按 GemSpec.edgeHue 沿边走），粗淡 → 细亮三层，往里收
-    val stops = (0..36).map { k -> val s = k / 36f; s to hc(GemSpec.edgeHue(s, t), if (dark) 0.6f else 0.85f, 1f) }
+    val stops = (0..36).map { k -> val s = k / 36f; s to hc(GemSpec.edgeHue(s, t), if (dark) 0.4f else 0.55f, 1f) }
     val sweep = Brush.sweepGradient(*stops.toTypedArray(), center = Offset(w / 2f, h / 2f))
     for ((sw, a) in listOf(18.dp.toPx() * (0.7f + 0.6f * e) to 0.16f * gain, 7.dp.toPx() to 0.3f * gain, 2.dp.toPx() to 0.9f)) {
         val i = sw / 2f

@@ -89,22 +89,31 @@ class GemStyleTest {
 
     @Test fun colorsArePureNeverMuddy() {
         val c = FloatArray(3)
-        // 光边和底部的每一处都是满饱和色相（最大和最小通道差得多）——不会出现灰绿 / 土黄
-        for (k in 0..500) for (t in listOf(0f, 5f, 13f)) {
-            GemSpec.hsv(GemSpec.edgeHue(k / 500f, t), 0.85f, 1f, c)
-            assertTrue(c.max() - c.min() > 0.8f)
-            GemSpec.hsv(GemSpec.bottomHue(k / 500f, 0f, t), 0.85f, 1f, c)
-            assertTrue(c.max() - c.min() > 0.8f)
+        fun frac(h: Float) = h - kotlin.math.floor(h)
+        // 粉彩但不发灰：明度满（最亮通道 = 1），只往白走；色彩仍看得出（最大最小通道差 >= 0.2）
+        for (k in 0..500) for (t in listOf(0f, 5f, 13f)) for (dark in listOf(false, true)) for (line in listOf(false, true)) {
+            GemSpec.hsv(GemSpec.edgeHue(k / 500f, t), GemSpec.edgeSat(dark, line), 1f, c)
+            assertEquals(1f, c.max(), 1e-4f); assertTrue(c.max() - c.min() >= 0.2f)
         }
-        // 蓝为主：大部分边是蓝 / 蓝紫
-        val blue = (0..500).count { val h = GemSpec.edgeHue(it / 500f, 2f); val f = h - kotlin.math.floor(h); f in 0.55f..0.75f }
-        assertTrue(blue > 350)
-        // 红、绿、黄都出现
-        val hues = (0..2000).map { val h = GemSpec.edgeHue(it / 2000f, 2f); h - kotlin.math.floor(h) }
-        assertTrue(hues.any { it > 0.95f || it < 0.03f }); assertTrue(hues.any { it in 0.3f..0.4f }); assertTrue(hues.any { it in 0.1f..0.2f })
-        // 主体是蓝紫，底边那团走到黄绿
-        assertEquals(0.70f, GemSpec.bottomHue(GemSpec.blobCenter(3f) + 0.5f, 0.3f, 3f), 0.05f)
+        for (k in 0..500) for (t in listOf(0f, 5f, 13f)) for (yb in listOf(0f, 0.01f, 0.05f, 0.2f)) {
+            val f = GemSpec.glow(k / 500f, yb, t, 0.5f)
+            GemSpec.hsv(GemSpec.bottomHue(k / 500f, yb, t), GemSpec.bottomSat(f, GemSpec.bottomStrip(k / 500f, yb, t)), 1f, c)
+            assertEquals(1f, c.max(), 1e-4f)
+        }
+        // 光边几乎全是蓝紫 / 长春花紫（实测 239-256°）；点缀只有两小段：暖色、青；没有绿
+        val hues = (0..2000).map { frac(GemSpec.edgeHue(it / 2000f, 2f)) }
+        assertTrue(hues.count { it in 0.64f..0.74f } > 1800)
+        assertTrue(hues.any { it < 0.1f || it > 0.95f }); assertTrue(hues.any { it in 0.5f..0.56f })
+        assertTrue(hues.none { it in 0.22f..0.45f })
+        // 光边不刺眼：柔光中等饱和，亮线更接近白，深色底更淡
+        assertTrue(GemSpec.edgeSat(false, false) <= 0.6f); assertTrue(GemSpec.edgeSat(false, true) < GemSpec.edgeSat(false, false))
+        assertTrue(GemSpec.edgeSat(true, true) < GemSpec.edgeSat(false, true))
+        // 底部主体薰衣草紫，往上淡成奶白，最底下中等饱和
+        assertEquals(0.695f, GemSpec.bottomHue(GemSpec.blobCenter(3f) + 0.5f, 0.3f, 3f), 0.04f)
+        assertTrue(GemSpec.bottomSat(1f, 0f) in 0.5f..0.7f); assertTrue(GemSpec.bottomSat(0.3f, 0f) < 0.2f)
+        // 彩色条只在最底下：贴边走到黄绿，屏高 5% 处已经回到紫
         assertTrue(GemSpec.bottomHue(GemSpec.blobCenter(3f), 0f, 3f) < 0.25f)
+        assertTrue(GemSpec.bottomHue(GemSpec.blobCenter(3f), 0.05f, 3f) > 0.6f)
         assertEquals(0xFF4285F4L, GemSpec.BLUE)
         assertEquals(0xFF0000FF.toInt(), GemSpec.argb(2f / 3f, 1f, 1f))
     }
@@ -113,7 +122,7 @@ class GemStyleTest {
         // 着色器和 GemSpec 用同一组常数
         assertTrue(Gem.SRC.contains("(0.10 + 0.06 * e) + (0.02 + 0.035 * e)"))
         assertTrue(Gem.SRC.contains("dp * (4.0 + 7.0 * (wv + bul)) * (0.7 + 0.6 * e)"))
-        assertTrue(Gem.SRC.contains("0.645 + 0.05 * sin"))
+        assertTrue(Gem.SRC.contains("0.69 + 0.025 * sin")); assertTrue(Gem.SRC.contains("0.695 + 0.03 * sin")); assertTrue(Gem.SRC.contains("exp(-yb / 0.018)"))
         assertTrue(Gem.SRC.contains("pitch * (0.07 + 0.17 * smoothstep(0.04, 0.85, g))"))
         assertTrue(Gem.SRC.contains("float pitch = 4.4 * dp"))
         assertTrue(Gem.SRC.contains("yb < 0.42"))
