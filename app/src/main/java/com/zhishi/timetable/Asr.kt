@@ -41,47 +41,70 @@ object AsrSpec {
 }
 
 /**
- * 「高精度识别」的第二遍：SenseVoice（sherpa-onnx 的离线 OfflineRecognizer，int8，中 / 英 / 日 / 韩 / 粤自动识别，
- * use_itn = 加标点、数字写成阿拉伯数字），k2-fsa 转换发布，模型许可见 THIRD_PARTY_NOTICES。
- * 可选下载（约 166 MB，解出来约 237 MB），存在 filesDir/asr_sv/model；没下载就只用上面的流式小模型（原来的单遍识别）。
+ * 「高精度识别」的第二遍：Fun-ASR-Nano（阿里 FunAudioLLM 的 Fun-ASR-Nano-2512，k2-fsa 转成 sherpa-onnx int8；
+ * 编码器 + 适配器 + Qwen3-0.6B 解码，中文最准，带标点），模型许可见 THIRD_PARTY_NOTICES。
+ * 原包是 800 MB 的 tar.bz2，手机上不解压：解好的文件（不含 test_wavs）逐个放在本仓库的 release「asr-funasr-nano」（预发布）里，
+ * 每个文件单独下载、可断点续传、核对大小和 sha256，存在 filesDir/asr_nano/model。
  */
-object SenseVoiceSpec {
-    const val NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09"
-    const val FILE = "$NAME.tar.bz2"
-    /** 压缩包大小和 sha256：2026-12-09 从 k2-fsa 的 release 下载后自己算的。 */
-    const val SIZE = 165_783_878L
-    const val SHA256 = "7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63"
-    /** 只解出 model.int8.onnx（237 115 547）和 tokens.txt（315 894）。 */
-    const val UNPACKED = 237_431_441L
-    const val MODEL = "model.int8.onnx"
-    const val TOKENS = "tokens.txt"
-    val FILES = listOf(MODEL, TOKENS)
-    /** 语言自动判断；use_itn 打开（标点、数字）。 */
-    const val LANGUAGE = "auto"
-    const val ITN = true
-    const val PRIMARY = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$FILE"
-    /** 依次尝试：主地址 → 国内加速代理的主地址（和语音小模型同一组代理）。 */
-    fun urls(): List<String> = listOf(PRIMARY) + AsrSpec.PROXIES.map { it + PRIMARY }
+object NanoSpec {
+    const val NAME = "sherpa-onnx-funasr-nano-int8-2025-12-30"
+    const val TAG = "asr-funasr-nano"
+    const val BASE = "https://github.com/XingJunyue/zhishi-ai-next/releases/download/$TAG/"
+    /** path = 模型目录里的相对路径；asset = release 里的文件名（不能带「/」）。 */
+    data class F(val path: String, val size: Long, val sha256: String) { val asset: String get() = path.replace('/', '.') }
+    /** 2026-12-10 从 k2-fsa 的 tar.bz2（sha256 eb43d7cc…c9476b）解出来后自己算的；合计 1 010 070 962 字节。 */
+    val FILES = listOf(
+        F("encoder_adaptor.int8.onnx", 238_277_200L, "d0246c823f2c34133ae0efee395d8a189c8f92643e3432f866939ee34d34492c"),
+        F("embedding.int8.onnx", 155_583_106L, "a05d2816e284fcca29a5dccb2c14b9edeb638fd983a84cd4a447248889b6a408"),
+        F("llm.int8.onnx", 600_339_316L, "7f0c5a508b41474b1b1ec1cdbdefafd2cf8b3642c6915a0a425265b7b7d2c960"),
+        F("Qwen3-0.6B/vocab.json", 2_776_833L, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
+        F("Qwen3-0.6B/merges.txt", 1_671_853L, "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"),
+        F("Qwen3-0.6B/tokenizer.json", 11_422_654L, "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"),
+    )
+    const val ENCODER = "encoder_adaptor.int8.onnx"
+    const val LLM = "llm.int8.onnx"
+    const val EMBEDDING = "embedding.int8.onnx"
+    const val TOKENIZER = "Qwen3-0.6B"
+    val SIZE: Long get() = FILES.sumOf { it.size }
+    /** 装好的标记里写这个（换模型版本时自然失效）。 */
+    const val VERSION = NAME
+    /** 依次尝试：本仓库 release → 国内加速代理（和语音小模型同一组代理）。 */
+    fun urls(f: F): List<String> = (BASE + f.asset).let { u -> listOf(u) + AsrSpec.PROXIES.map { it + u } }
     /** 存在 filesDir 下的哪个目录（和流式小模型分开）。 */
-    const val DIR = "asr_sv"
+    const val DIR = "asr_nano"
+    /** 以前的高精度模型（SenseVoice）的目录：升级后删掉，腾出约 240 MB。 */
+    const val OLD_DIR = "asr_sv"
+    /** 精修最多等这么久，超时就用小模型的字。 */
+    const val TIMEOUT_MS = 20_000L
+    /** 课名当热词：最多这么多个、每个最长这么多字（热词越多，解码越慢）。 */
+    const val MAX_HOTWORDS = 40
+    const val MAX_HOTWORD_LEN = 16
+    /** 课名 → 热词（逗号分隔；去重、去掉逗号和空白、太长的不要）。 */
+    fun hotwords(names: List<String>): String = names.asSequence()
+        .map { it.replace(Regex("[,，\\s]+"), " ").trim() }
+        .filter { it.isNotEmpty() && it.length <= MAX_HOTWORD_LEN }
+        .distinct().take(MAX_HOTWORDS).joinToString(",")
 }
 
-/** 两遍识别的取舍（纯函数）：开了高精度、模型装好、录到的声音够长才跑第二遍；第二遍没认出字就保留第一遍的结果。 */
+/** 两遍识别的取舍（纯函数）：开了高精度、模型装好、录到的声音够长才跑第二遍；第二遍出错、认成空的、超时就保留第一遍的结果。 */
 object TwoPass {
     /** 至少 0.3 秒的声音才值得重认。 */
     const val MIN_SAMPLES = 16000 * 3 / 10
     fun use(hqOn: Boolean, hqReady: Boolean, samples: Int): Boolean = hqOn && hqReady && samples >= MIN_SAMPLES
-    /** SenseVoice 认出字就整段替换掉小模型的字（准确优先）；只有它出错（null）或认成空的才留小模型的。 */
+    /** Fun-ASR-Nano 认出字就整段替换掉小模型的字（准确优先）；只有它出错 / 超时（null）或认成空的才留小模型的。 */
     fun pick(streaming: String, refined: String?): String = refined?.trim()?.takeIf { it.isNotEmpty() } ?: streaming
     /** 「高精度识别」开关：没动过（prefs 里没有）= 开；用户自己关过就按用户的。 */
     fun hqOn(stored: Boolean?): Boolean = stored ?: true
 }
 
-/** 一次 HTTP 下载的响应：length < 0 = 服务器没给长度。 */
-class AsrBody(val length: Long, val stream: InputStream)
+/** 一次 HTTP 下载的响应：length < 0 = 服务器没给长度（length 是这次响应体的长度）；start = 响应体从文件的第几个字节开始（断点续传时 > 0）。 */
+class AsrBody(val length: Long, val stream: InputStream, val start: Long = 0)
 
 /** 打开一个地址（连不上 / 非 200 抛 IOException）。Android 上是 HttpURLConnection，单测里换成假的。 */
 fun interface AsrFetch { @Throws(IOException::class) fun open(url: String): AsrBody }
+
+/** 从第 from 个字节开始下载（Range）；服务器不支持就从头给（AsrBody.start = 0）。 */
+fun interface RangeFetch { @Throws(IOException::class) fun open(url: String, from: Long): AsrBody }
 
 /** 下载状态。 */
 data class AsrDl(
@@ -196,6 +219,106 @@ class AsrInstaller(
     companion object { const val CANCELLED = "cancelled" }
 }
 
+/**
+ * 多个文件的模型（Fun-ASR-Nano）：每个文件单独下载到 root/model/<path>.part（断点续传：已有多少就从多少接着下），
+ * 下完核对大小和 sha256 再改名；全部齐了写 ok 标记（写着 version）。中途取消 / 断网，已经下好的文件和半截都留着，下次接着下。
+ * 某个地址给的长度不对、校验不对就删掉这个文件的半截，换下一个地址。
+ */
+class FileSetInstaller(
+    val root: File,
+    private val fetch: RangeFetch,
+    private val files: List<NanoSpec.F> = NanoSpec.FILES,
+    private val version: String = NanoSpec.VERSION,
+    private val urls: (NanoSpec.F) -> List<String> = NanoSpec::urls,
+    private val freeSpace: () -> Long = { root.apply { mkdirs() }.usableSpace },
+) {
+    val modelDir: File get() = File(root, "model")
+    private val marker: File get() = File(modelDir, "ok")
+    val size: Long get() = files.sumOf { it.size }
+    private fun target(f: NanoSpec.F) = File(modelDir, f.path)
+    private fun part(f: NanoSpec.F) = File(modelDir, f.path + ".part")
+
+    fun installed(): Boolean = try {
+        marker.isFile && marker.readText().trim() == version && files.all { target(it).let { t -> t.isFile && t.length() == it.size } }
+    } catch (e: IOException) { false }
+
+    fun delete() { root.deleteRecursively() }
+    fun bytes(): Long = if (modelDir.isDirectory) modelDir.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0L
+
+    /** 已经在盘上的字节（下好的文件 + 半截），用来算进度。 */
+    private fun have(f: NanoSpec.F): Long = when {
+        target(f).isFile && target(f).length() == f.size -> f.size
+        part(f).isFile -> minOf(part(f).length(), f.size)
+        else -> 0L
+    }
+
+    fun run(onState: (AsrDl) -> Unit = {}, cancelled: () -> Boolean = { false }): AsrDl {
+        fun emit(s: AsrDl): AsrDl { onState(s); return s }
+        val total = size
+        if (installed()) return emit(AsrDl(AsrDl.Phase.READY, total, total))
+        modelDir.mkdirs()
+        val need = files.sumOf { it.size - have(it) }
+        if (freeSpace() < need + 16L * 1024 * 1024) return emit(AsrDl(AsrDl.Phase.FAILED, error = AsrDl.Err.SPACE))
+        var lastPct = -1
+        for (f in files) {
+            val t = target(f)
+            if (t.isFile && t.length() == f.size && !part(f).exists()) continue
+            t.parentFile?.mkdirs()
+            var ok = false
+            var badSum = false
+            for ((i, url) in urls(f).withIndex()) {
+                if (cancelled()) return emit(AsrDl(AsrDl.Phase.FAILED, error = AsrDl.Err.CANCELLED))
+                val base = files.filter { it !== f }.sumOf { have(it) }
+                val r = try { download(f, url) { got -> val d = base + got; val pct = (d * 1000 / total).toInt(); if (pct != lastPct) { lastPct = pct; emit(AsrDl(AsrDl.Phase.DOWNLOADING, d, total, i)) }; cancelled() } }
+                    catch (e: IOException) { null }
+                if (r == AsrInstaller.CANCELLED) return emit(AsrDl(AsrDl.Phase.FAILED, error = AsrDl.Err.CANCELLED))
+                if (r == null) continue   // 连不上 / 断了：半截留着，下一个地址接着下
+                emit(AsrDl(AsrDl.Phase.VERIFYING, base + f.size, total, i))
+                if (!sha(part(f)).equals(f.sha256, ignoreCase = true)) { badSum = true; part(f).delete(); continue }
+                t.delete()
+                if (!part(f).renameTo(t)) { part(f).delete(); return emit(AsrDl(AsrDl.Phase.FAILED, source = i, error = AsrDl.Err.UNPACK)) }
+                ok = true; break
+            }
+            if (!ok) return emit(AsrDl(AsrDl.Phase.FAILED, error = if (badSum) AsrDl.Err.CHECKSUM else AsrDl.Err.NETWORK))
+        }
+        marker.writeText(version)
+        return emit(AsrDl(AsrDl.Phase.READY, total, total))
+    }
+
+    /** 接着 part 往下载；返回 "ok"、CANCELLED，长度不对返回 null（半截删掉）。progress(已下字节) 返回 true = 取消。 */
+    private fun download(f: NanoSpec.F, url: String, progress: (Long) -> Boolean): String? {
+        val p = part(f)
+        var from = if (p.isFile) p.length() else 0L
+        if (from > f.size) { p.delete(); from = 0 }
+        if (from == f.size) return "ok"
+        val body = fetch.open(url, from)
+        val start = body.start
+        if (start != 0L && start != from) { body.stream.close(); return null }
+        if (body.length >= 0 && start + body.length != f.size) { body.stream.close(); if (start == 0L) p.delete(); return null }
+        var done = start
+        body.stream.use { inp ->
+            FileOutputStream(p, start > 0).use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    if (progress(done)) return AsrInstaller.CANCELLED
+                    val n = inp.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n); done += n
+                    if (done > f.size) { p.delete(); return null }
+                }
+            }
+        }
+        progress(done)
+        return if (done == f.size) "ok" else null
+    }
+
+    private fun sha(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { inp -> val buf = ByteArray(256 * 1024); while (true) { val n = inp.read(buf); if (n < 0) break; md.update(buf, 0, n) } }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+}
+
 /** 解 .tar.bz2（Apache Commons Compress）：只取需要的文件、去掉目录层级（也就不会写到目录外面）。 */
 object AsrUnpack {
     fun tarBz2(src: File, dst: File, want: List<String>) {
@@ -219,7 +342,7 @@ enum class MicPerm { GRANTED, ASK, BLOCKED }
 
 /**
  * 按住说话的流程（纯逻辑）：
- * 按下 → 引擎不可用：提示；没模型：先弹下载框；没权限：先说明再申请（被永久拒绝就引导去设置）；都有了才开始录。
+ * 按下 → 引擎不可用：提示；没模型：先弹下载框（高精度模型没下也提示一次）；没权限：先说明再申请（被永久拒绝就引导去设置）；都有了才开始录。
  * 移动 → 往上滑超过 cancelPx 进入「松开取消」，滑回来恢复。
  * 松开 → 太短（没说话）提示「按住说话」；上滑过了取消；否则把识别出来的字留在输入框（不自动发送）。
  */
@@ -231,87 +354,20 @@ object VoiceFlow {
     const val SHORT_MS = 350L
 
     /**
-     * 用哪个识别：手机有系统语音识别（任何厂商的默认识别服务，不认具体是谁家的）就优先用它；
-     * 没有、用户在设置里关掉了「优先用系统识别」、或者这次运行里系统识别已经报过「用不了」，才用离线模型。
+     * 按下主按钮（只有离线识别）：这台手机用不了 → 说明；小模型没装好 → 下载框；
+     * offerHq = 开着高精度识别、Fun-ASR-Nano 还没下载、这次运行里还没提示过 → 也先弹下载框（关掉后再点就先用普通识别）。
      */
-    enum class Engine { SYSTEM, OFFLINE, NONE }
-    fun engine(preferSystem: Boolean, systemAvailable: Boolean, systemBroken: Boolean, offlineOk: Boolean): Engine = when {
-        preferSystem && systemAvailable && !systemBroken -> Engine.SYSTEM
-        offlineOk -> Engine.OFFLINE
-        systemAvailable && !systemBroken -> Engine.SYSTEM   // 关了「优先」但离线也用不了：还是用系统的
-        else -> Engine.NONE
-    }
-
-    /** 按下主按钮：system = 这次用系统识别（不需要下载模型，只要麦克风权限）。 */
-    fun press(engineOk: Boolean, modelReady: Boolean, downloading: Boolean, perm: MicPerm, busy: Boolean, system: Boolean = false): Press = when {
+    fun press(engineOk: Boolean, modelReady: Boolean, downloading: Boolean, perm: MicPerm, busy: Boolean, offerHq: Boolean = false): Press = when {
         busy -> Press.BUSY
-        system -> when (perm) { MicPerm.GRANTED -> Press.START; MicPerm.BLOCKED -> Press.PERMISSION_BLOCKED; else -> Press.EXPLAIN_PERMISSION }
         !engineOk -> Press.UNSUPPORTED
-        !modelReady || downloading -> Press.NEED_MODEL
+        !modelReady || downloading || offerHq -> Press.NEED_MODEL
         perm == MicPerm.GRANTED -> Press.START
         perm == MicPerm.BLOCKED -> Press.PERMISSION_BLOCKED
         else -> Press.EXPLAIN_PERMISSION
     }
 
-    /** 系统识别报错（SpeechRecognizer.ERROR_* 的数值）怎么处理。 */
-    enum class SysErr { QUIET, PERMISSION, NETWORK, RETRY, BROKEN }
-    fun sysErr(code: Int): SysErr = when (code) {
-        6, 7 -> SysErr.QUIET                 // SPEECH_TIMEOUT / NO_MATCH：没听到话，安静结束
-        9 -> SysErr.PERMISSION               // INSUFFICIENT_PERMISSIONS
-        1, 2, 4, 10, 11 -> SysErr.NETWORK    // 网络超时 / 网络 / 服务器 / 请求太多 / 服务断开
-        5, 8 -> SysErr.RETRY                 // CLIENT / RECOGNIZER_BUSY：一般是上一次还没结束
-        else -> SysErr.BROKEN                // AUDIO、不支持这种语言、语言包不可用……：这次运行里改用离线模型
-    }
-    /** 识别服务在 5 秒内连 onReadyForSpeech 都没回：当成坏了，换下一个（显示的错误码用这个）。 */
-    const val NO_RESPONSE = -1
-    const val READY_TIMEOUT_MS = 5000L
-    /** 「没听到」（6 / 7）离开始听不到这么久就报：多半是服务没真正在听（比如连不上服务器），换下一个。 */
-    const val QUIET_GRACE_MS = 3000L
-
-    /** 谷歌的识别服务（谷歌 App / Speech Services）：国内连不上它的服务器，排在厂商的后面。 */
-    fun isGoogleAsr(pkg: String): Boolean = pkg.startsWith("com.google.") || pkg == "com.android.googlequicksearchbox"
-
     /**
-     * 系统识别服务的尝试顺序（参数都是 ComponentName.flattenToString()，「包名/类名」）：
-     * 这次运行里用成功过的排第一；然后是系统默认的那个——除非它是谷歌的、而手机上还有别家（小米、华为、OPPO、vivo、讯飞……任何非谷歌）的服务；
-     * 其余的：非谷歌在前，谷歌的在后（谷歌里系统默认的在前），同类保持原顺序。
-     */
-    fun sysOrder(services: List<String>, systemDefault: String?, working: String?): List<String> {
-        val all = services.map { it.trim() }.filter { it.contains('/') }.distinct()
-        fun google(s: String) = isGoogleAsr(s.substringBefore('/'))
-        val def = systemDefault?.trim()?.takeIf { it in all }
-        val head = ArrayList<String>()
-        working?.trim()?.takeIf { it in all }?.let { head += it }
-        if (def != null && def !in head && !(google(def) && all.any { !google(it) })) head += def
-        val rest = all.filter { it !in head }.sortedBy { if (!google(it)) 0 else if (it == def) 1 else 2 }
-        return head + rest
-    }
-
-    /**
-     * 系统识别服务报错后要不要（悄悄地）换下一个服务：这个服务还没出过一个字就出错了才换。
-     * 不换：已经出过字（按原来的办法收尾）、没有麦克风权限（换了也一样）、用户已经点了结束、
-     * 「没听到」但其实开始听了一阵（用户真没说话，或者说了话服务没认出来）。
-     * readyMs = 从 onReadyForSpeech 到报错过了多久（null = 一直没 ready）。
-     */
-    fun sysFailover(code: Int, gotText: Boolean, speechBegan: Boolean, readyMs: Long?, stopRequested: Boolean, appHasMic: Boolean = false): Boolean = when {
-        gotText || stopRequested -> false
-        code == NO_RESPONSE -> true
-        // 9：我们自己有麦克风权限时，是识别服务那边没权限 / 不让第三方用（小米等常见），换下一个
-        sysErr(code) == SysErr.PERMISSION -> appHasMic
-        sysErr(code) == SysErr.QUIET -> !speechBegan && (readyMs == null || readyMs < QUIET_GRACE_MS)
-        else -> true
-    }
-
-    /** 系统识别服务全都用不了：改用离线识别（模型已装好）/ 先下载离线模型 / 都没有。 */
-    enum class Exhausted { OFFLINE, NEED_MODEL, NONE }
-    fun sysExhausted(offlineOk: Boolean, modelReady: Boolean): Exhausted = when {
-        !offlineOk -> Exhausted.NONE
-        modelReady -> Exhausted.OFFLINE
-        else -> Exhausted.NEED_MODEL
-    }
-
-    /**
-     * 要用离线识别时，提示下载哪些模型：BASE = 只缺小模型（原来的框），HQ = 小模型有了、缺高精度模型，
+     * 提示下载哪些模型：BASE = 只缺小模型（原来的框），HQ = 小模型有了、缺高精度模型，
      * BOTH = 都缺（开着高精度识别），NONE = 不用提示（都有了，或者手机用不了离线识别）。
      * 用户自己关了高精度识别就不提它。
      */
@@ -327,17 +383,6 @@ object VoiceFlow {
     }
     /** 对应 Voice.dialog 的值：BASE 用原来的「model」框，HQ / BOTH 用「models」框。 */
     fun offerDialog(o: Offer): String? = when (o) { Offer.NONE -> null; Offer.BASE -> "model"; else -> "models" }
-
-    /** 系统识别的错误码（排查用）："（错误码 5）"。 */
-    fun codeTag(code: Int): String = tr("（错误码 {0}）", code)
-
-    /** 系统识别用的语言：跟 App 的界面语言（中文 = 普通话）。 */
-    fun sysLang(appLang: String): String = when (appLang) {
-        "zh" -> "zh-CN"; "en" -> "en-US"; "ja" -> "ja-JP"; "ko" -> "ko-KR"; "de" -> "de-DE"; "fr" -> "fr-FR"; "es" -> "es-ES"; else -> "zh-CN"
-    }
-    /** 系统识别一句说完后，用户还没点结束（还在听、没到 60 秒）：接着听下一句。 */
-    fun sysContinue(stopRequested: Boolean, cancelled: Boolean, recording: Boolean, elapsedMs: Long, maxMs: Long): Boolean =
-        !stopRequested && !cancelled && recording && elapsedMs < maxMs
 
     /** 没有权限时：申请过、系统又不再给说明（「拒绝且不再询问」）= 只能去设置里开。 */
     fun perm(granted: Boolean, askedBefore: Boolean, rationale: Boolean): MicPerm = when {

@@ -164,8 +164,6 @@ object TestHooks {
             Voice.prefix = ""; Voice.recording.value = true; Voice.armed.value = i.getBooleanExtra("asrarmed", false); Voice.live.value = t
         }
         if (i.getBooleanExtra("asrstop", false)) Voice.stop(commit = true)
-        //  --ez asrengine true  打出语音输入会用哪个识别：VOICE engine=SYSTEM|OFFLINE|NONE system=… prefer=… offline=…
-        if (i.getBooleanExtra("asrengine", false)) Log.i("ZhishiTest", "VOICE engine=${Voice.engine(c)} system=${Voice.systemAvailable(c)} prefer=${Voice.preferSystem(c)} offline=${Voice.engineOk} press=${Voice.press(c)}")
         i.getStringExtra("asrinstall")?.let { name ->
             val f = File(c.getExternalFilesDir(null), name)
             val fetch = AsrFetch { u -> if (u.startsWith("file:")) AsrBody(f.length(), f.inputStream()) else Voice.HttpFetch.open(u) }

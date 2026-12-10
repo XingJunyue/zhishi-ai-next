@@ -14,12 +14,6 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- AI 助手的离线语音输入：按住麦克风说话时录音（第一次用时才申请；声音只在手机上识别，不上传、不保存） -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- 语音输入优先用系统的语音识别：Android 11+ 要声明才看得到识别服务（只查这一类，不是查询全部应用） -->
-    <queries>
-        <intent>
-            <action android:name="android.speech.RecognitionService" />
-        </intent>
-    </queries>
     <application
         android:name=".ZhishiApp"
         android:allowBackup="false"

@@ -161,7 +161,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ## sherpa-onnx（k2-fsa）— Apache License 2.0
 - 来源：https://github.com/k2-fsa/sherpa-onnx ，版本 v2.0.3 的 Android AAR `sherpa-onnx-static-link-onnxruntime-2.0.3.aar`（sha256 `7744a3a8f08f017d59c2d8ed8d9b700345561f5abe9f4e06dc6eaef3a0b977b4`），构建时下载，不在仓库里。
-- 用在：AI 助手的离线语音输入（`Voice.kt`）：流式识别 API（`com.k2fsa.sherpa.onnx.OnlineRecognizer` 等）、「高精度识别」的离线识别 API（`OfflineRecognizer` + `OfflineSenseVoiceModelConfig`）和 JNI 库 `libsherpa-onnx-jni.so`（只打包 arm64-v8a、armeabi-v7a）。
+- 用在：AI 助手的离线语音输入（`Voice.kt`）：流式识别 API（`com.k2fsa.sherpa.onnx.OnlineRecognizer` 等）、「高精度识别」的离线识别 API（`OfflineRecognizer` + `OfflineFunAsrNanoModelConfig`）和 JNI 库 `libsherpa-onnx-jni.so`（只打包 arm64-v8a、armeabi-v7a）。
 - 这个 AAR 静态链接了 ONNX Runtime（Microsoft，MIT License，https://github.com/microsoft/onnxruntime ）。
 - Copyright (c) 2022-2026 Xiaomi Corporation and the k2-fsa / sherpa-onnx contributors. Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
 - ONNX Runtime: Copyright (c) Microsoft Corporation. MIT License.
@@ -178,11 +178,12 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - 用在：`Asr.kt` 解语音模型包（.tar.bz2）。
 - Copyright 2002-2023 The Apache Software Foundation. Licensed under the Apache License, Version 2.0.
 
-## 高精度识别模型 sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09 — Apache License 2.0（基于 SenseVoice-Small）
-- 来源：k2-fsa 发布的 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2
-  （165 783 878 字节，sha256 `7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63`，2026-12-09 下载后自己算的）。
-  **不打进安装包**：用户在「AI 设置」里打开「高精度识别」时才下载，只解出 `model.int8.onnx`、`tokens.txt`。
-- 模型说明（包里的 README）：由 https://huggingface.co/ASLP-lab/WSYue-ASR/tree/main/sensevoice_small_yue 转换成 ONNX（int8）；
-  ASLP-lab/WSYue-ASR 在 Hugging Face 上标注 license: apache-2.0。它是在阿里通义实验室 FunAudioLLM 的 SenseVoice-Small
-  （https://github.com/FunAudioLLM/SenseVoice ，代码 Apache-2.0；SenseVoice-Small 原始权重另附 FunASR 模型许可 MODEL_LICENSE）上微调的粤语增强版。
+## 高精度识别模型 sherpa-onnx-funasr-nano-int8-2025-12-30 — Apache License 2.0（Fun-ASR-Nano-2512 + Qwen3-0.6B 分词器）
+- 来源：k2-fsa 发布的 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-funasr-nano-int8-2025-12-30.tar.bz2
+  （sha256 `eb43d7ccc2e86b243f6a03b7df361033dda66db9523d1a92bf6aca2b50c9476b`）。包里的 README：由 https://www.modelscope.cn/models/zengshuishui/FunASR-nano-onnx 下载，
+  导出脚本 https://github.com/Wasser1462/FunASR-nano-onnx 。原模型 FunAudioLLM/Fun-ASR-Nano-2512（阿里通义实验室，Hugging Face 标注 license: apache-2.0），
+  分词器 Qwen/Qwen3-0.6B（Apache-2.0）。
+- 本仓库 release `asr-funasr-nano`（预发布）里放的是从这个包里原样解出来的 6 个文件（`encoder_adaptor.int8.onnx`、`llm.int8.onnx`、`embedding.int8.onnx`、
+  `Qwen3-0.6B/{vocab.json,merges.txt,tokenizer.json}`，合计 1 010 070 962 字节；文件名里的目录用「.」代替），没有修改，不含 test_wavs。
+  **不打进安装包**：用户第一次用语音输入（或在「AI 设置」里打开「高精度识别」）时才下载，逐个文件核对 sha256（`NanoSpec`）。
 - 用在：`Voice.kt` 的第二遍识别（说完后把内存里的整段录音重认一遍，带标点 / 数字规整；录音不落盘、不上传）。

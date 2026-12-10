@@ -19,6 +19,10 @@ class VoiceFlowTest {
         assertEquals(VoiceFlow.Press.UNSUPPORTED, press(engine = false, model = false))
         // AI 正在回复时也能说（只是填输入框）；已经在录就不重复开始
         assertEquals(VoiceFlow.Press.BUSY, press(busy = true))
+        // 开着高精度识别、Fun-ASR-Nano 还没下载、这次运行里还没提示过：先弹下载框；提示过就直接说
+        assertEquals(VoiceFlow.Press.NEED_MODEL, VoiceFlow.press(true, true, false, MicPerm.GRANTED, false, offerHq = true))
+        assertEquals(VoiceFlow.Press.START, VoiceFlow.press(true, true, false, MicPerm.GRANTED, false, offerHq = false))
+        assertEquals(VoiceFlow.Press.UNSUPPORTED, VoiceFlow.press(false, true, false, MicPerm.GRANTED, false, offerHq = true))
     }
 
     @Test fun permissionStates() {

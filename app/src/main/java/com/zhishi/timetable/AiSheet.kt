@@ -451,7 +451,7 @@ private fun ThinkingLine(t: String) {
 @Composable
 private fun LiveSpeech() {
     val t = Voice.live.value
-    val label = when { Voice.finishing.value -> tr("正在识别…"); else -> null }
+    val label = when { Voice.refining.value -> tr("正在精修…"); Voice.finishing.value -> tr("正在识别…"); else -> null }
     Column(Modifier.fillMaxWidth().padding(top = 18.dp)) {
         Text(buildAnnotatedString {
             withStyle(SpanStyle(color = Ivory.ink, fontWeight = FontWeight.SemiBold)) { append(t) }
@@ -491,6 +491,7 @@ private fun TypeLine(input: String, ready: Boolean, onChange: (String) -> Unit) 
 private fun Caption(input: String, ready: Boolean) {
     val t = when {
         AiChat.busy.value != null -> AiChat.busy.value ?: tr("正在想…")
+        Voice.refining.value -> tr("正在精修…")
         Voice.finishing.value -> tr("正在识别…")
         Voice.recording.value && Voice.armed.value -> tr("松开手指，取消这次输入")
         Voice.recording.value && Voice.latched.value -> tr("正在听 · 再点一下结束")
@@ -567,7 +568,7 @@ private fun CentreButton(input: String, onSend: () -> Unit) {
                 val go = Voice.press(c)
                 when (go) {
                     VoiceFlow.Press.START -> { Voice.prefix = inputNow; Voice.start(c) { toast(it) } }
-                    VoiceFlow.Press.NEED_MODEL -> Voice.dialog.value = Voice.offerDialog(c) ?: "model"
+                    VoiceFlow.Press.NEED_MODEL -> { Voice.hqOffered = true; Voice.dialog.value = Voice.offerDialog(c) ?: "model" }
                     VoiceFlow.Press.EXPLAIN_PERMISSION -> Voice.dialog.value = "perm"
                     VoiceFlow.Press.PERMISSION_BLOCKED -> Voice.dialog.value = "blocked"
                     VoiceFlow.Press.UNSUPPORTED -> toast(tr("这台手机用不了离线语音输入"))
@@ -611,8 +612,7 @@ private fun CentreButton(input: String, onSend: () -> Unit) {
             Voice.dialog.value = null
             if (Voice.perm(c) == MicPerm.GRANTED) toast(tr("高精度识别模型已就绪，轻点主按钮说话")) else Voice.dialog.value = "perm"
         })
-        "perm" -> VoiceAskDialog(tr("使用麦克风"), if (Voice.engine(c) == VoiceFlow.Engine.SYSTEM) tr("说话时，知时 AI 要用麦克风录音，由手机系统的语音识别转成文字（有的手机会联网识别）。知时 AI 不保存录音。")
-            else tr("说话时，知时 AI 要用麦克风录音。声音只在这台手机上离线转成文字，不会上传，也不保存录音。"), tr("继续"),
+        "perm" -> VoiceAskDialog(tr("使用麦克风"), tr("说话时，知时 AI 要用麦克风录音。声音只在这台手机上离线转成文字，不会上传，也不保存录音。"), tr("继续"),
             onYes = { Voice.dialog.value = null; ask.launch(Manifest.permission.RECORD_AUDIO) }, onNo = { Voice.dialog.value = null })
         "blocked" -> VoiceAskDialog(tr("麦克风权限被关掉了"), tr("要用语音输入，请在系统设置里给知时 AI 打开「麦克风」权限。"), tr("去设置"),
             onYes = { Voice.dialog.value = null; openAppSettings(c) }, onNo = { Voice.dialog.value = null })

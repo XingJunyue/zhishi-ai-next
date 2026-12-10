@@ -98,5 +98,7 @@ fun dayLabel(d: Int): String {
 fun daysText(days: Collection<Int>) = days.sorted().joinToString(if (Tr.cjk) "" else " ") { dayShort(it) }
 
 class ZhishiApp : Application() {
-    override fun onCreate() { Tr.init(this); GlassLens.init(this); super.onCreate(); TodoAlarm.rescheduleAll(this); CloudSync.init(this) }
+    override fun onCreate() { Tr.init(this); GlassLens.init(this); super.onCreate(); TodoAlarm.rescheduleAll(this); CloudSync.init(this)
+        // 以前的高精度语音模型（SenseVoice）换成 Fun-ASR-Nano 了：删掉旧文件
+        val app = this; Thread { try { Voice.dropOldModels(app) } catch (t: Throwable) {} }.apply { isDaemon = true }.start() }
 }

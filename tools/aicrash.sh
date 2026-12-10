@@ -116,9 +116,7 @@ step 1-first-question --es aisay "明天有什么课？"
 step 2-change --es aisay "周三第5-6节加一门机器学习，顺便提醒我预习"
 step 3-new-convo-change --ez aireset true --es aisay "周三第5-6节加一门机器学习，顺便提醒我预习"
 step 4-question --es aisay "明天有什么课？"
-# 语音输入会用哪个识别（只记录，不影响结果）
 adb logcat -d -b main,system,crash >> shots/aicrash-logcat-steps.txt 2>/dev/null
-adb logcat -b main -c; hook --ez asrengine true; sleep 3; adb logcat -d -s ZhishiTest | grep "VOICE engine" | tee shots/aicrash-voice-engine.txt
 adb logcat -d -b crash > shots/aicrash-crash.txt
 echo "ANRs of the app: $(anrs) total, $COLD during cold start (tolerated), $(( $(anrs) - AUP )) after the AI panel was up"
 anrdump > shots/anr/main-stacks-end.txt

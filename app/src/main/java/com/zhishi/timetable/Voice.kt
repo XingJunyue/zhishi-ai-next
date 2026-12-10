@@ -3,15 +3,8 @@ package com.zhishi.timetable
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Bundle
-import android.speech.RecognitionService
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -65,16 +58,17 @@ import com.k2fsa.sherpa.onnx.OnlineZipformer2CtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
-import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
+import com.k2fsa.sherpa.onnx.OfflineFunAsrNanoModelConfig
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * 语音输入：优先用手机系统的语音识别（`SpeechRecognizer`，用的是手机设置里的默认识别服务，不认具体厂商）；
- * 手机上没有系统识别服务（或用户在「AI 设置」里关掉了「优先用系统识别」、或这次运行里系统识别报过用不了）时，
- * 才用下面的离线识别：sherpa-onnx（k2-fsa，Apache-2.0）流式中文识别，声音只在手机上转成文字，不上传、不存录音。
+ * 语音输入（只有离线识别，不用手机系统的语音识别）：sherpa-onnx（k2-fsa，Apache-2.0）流式中文小模型边说边出字，
+ * 说完再用 Fun-ASR-Nano（高精度识别，默认开）把整段重认一遍。声音只在手机上转成文字，不上传、不存录音。
  * 模型不打进安装包，第一次用时下载（AsrSpec / AsrInstaller，Asr.kt）到 filesDir/asr/model。
  * 只带 arm64-v8a / armeabi-v7a 的 so；别的架构（或 so 加载失败）engineOk = false，界面上说明用不了。
  */
@@ -118,30 +112,33 @@ object Voice {
     fun installer(c: Context) = AsrInstaller(File(c.filesDir, "asr"), HttpFetch)
     fun installed(c: Context): Boolean = installer(c).installed()
 
-    // ---- 高精度识别（第二遍 SenseVoice，可选下载） ----
+    // ---- 高精度识别（第二遍 Fun-ASR-Nano，默认开，要另外下载） ----
     /** 高精度模型的下载状态 / 装好删掉了（界面重读）。 */
     val hqDl = mutableStateOf(AsrDl(AsrDl.Phase.IDLE))
     val hqVer = mutableStateOf(0)
-    fun hqInstaller(c: Context, fetch: AsrFetch = HttpFetch) = AsrInstaller(File(c.filesDir, SenseVoiceSpec.DIR), fetch,
-        SenseVoiceSpec.SHA256, SenseVoiceSpec.SIZE, SenseVoiceSpec.UNPACKED, SenseVoiceSpec.FILES)
+    /** 说完了、正在用 Fun-ASR-Nano 精修。 */
+    val refining = mutableStateOf(false)
+    /** 这次运行里按主按钮时提示过下载高精度模型（关掉框后再点就先用普通识别）。 */
+    @Volatile var hqOffered = false
+    fun hqInstaller(c: Context, fetch: RangeFetch = HttpFetch) = FileSetInstaller(File(c.filesDir, NanoSpec.DIR), fetch)
     fun hqInstalled(c: Context): Boolean = hqInstaller(c).installed()
     /** 「高精度识别」开关（prefs voice 的 hq）：用户没动过就是开；自己关过就按用户的。 */
     fun hqOn(c: Context): Boolean = try {
         val p = prefs(c)
         TwoPass.hqOn(if (p.contains("hq")) p.getBoolean("hq", true) else null)
     } catch (x: ClassCastException) { TwoPass.hqOn(null) }
-    /** 现在要离线识别时该弹哪个下载框（null = 不用弹）。 */
+    /** 按主按钮时该弹哪个下载框（null = 不用弹）。 */
     fun offerDialog(c: Context): String? = VoiceFlow.offerDialog(VoiceFlow.offlineOffer(engineOk, installed(c), hqOn(c), hqInstalled(c)))
     fun setHq(c: Context, on: Boolean) { prefs(c).edit().putBoolean("hq", on).apply(); hqVer.value++; if (on && !hqInstalled(c)) downloadHq(c) }
     @Volatile private var cancelHq = false
-    fun downloadHq(c: Context, fetch: AsrFetch = HttpFetch, urls: List<String> = SenseVoiceSpec.urls()) {
+    fun downloadHq(c: Context, fetch: RangeFetch = HttpFetch) {
         if (hqDl.value.busy) return
         cancelHq = false
         val app = c.applicationContext
-        hqDl.value = AsrDl(AsrDl.Phase.DOWNLOADING, 0, SenseVoiceSpec.SIZE)
+        hqDl.value = AsrDl(AsrDl.Phase.DOWNLOADING, 0, NanoSpec.SIZE)
         Thread {
-            val r = try { hqInstaller(app, fetch).run(urls, { s -> main.post { hqDl.value = s } }, { cancelHq }) }
-            catch (t: Throwable) { Log.w(TAG, "hq download: $t"); AsrDl(AsrDl.Phase.FAILED, error = AsrDl.Err.UNPACK) }
+            val r = try { hqInstaller(app, fetch).run({ s -> main.post { hqDl.value = s } }, { cancelHq }) }
+            catch (t: Throwable) { Log.w(TAG, "hq download: $t"); AsrDl(AsrDl.Phase.FAILED, error = AsrDl.Err.NETWORK) }
             main.post { hqDl.value = r; hqVer.value++ }
         }.apply { isDaemon = true; name = "asr-hq-download" }.start()
     }
@@ -152,6 +149,11 @@ object Voice {
         hqDl.value = AsrDl(AsrDl.Phase.IDLE)
         hqVer.value++
     }
+    /** 升级后删掉以前的高精度模型（SenseVoice，filesDir/asr_sv），腾出空间。后台线程里调。 */
+    fun dropOldModels(c: Context) {
+        val d = File(c.filesDir, NanoSpec.OLD_DIR)
+        if (d.exists()) { d.deleteRecursively(); Log.i(TAG, "removed old SenseVoice model") }
+    }
     private var off: OfflineRecognizer? = null
     /** 第二遍用的离线识别器（第一次用时加载，之后留在内存里）。 */
     @Synchronized
@@ -161,22 +163,50 @@ object Voice {
         val cfg = OfflineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = RATE, featureDim = 80),
             modelConfig = OfflineModelConfig(
-                senseVoice = OfflineSenseVoiceModelConfig(model = File(d, SenseVoiceSpec.MODEL).absolutePath,
-                    language = SenseVoiceSpec.LANGUAGE, useInverseTextNormalization = SenseVoiceSpec.ITN),
-                tokens = File(d, SenseVoiceSpec.TOKENS).absolutePath, numThreads = 2),
+                funasrNano = OfflineFunAsrNanoModelConfig(
+                    encoderAdaptor = File(d, NanoSpec.ENCODER).absolutePath,
+                    llm = File(d, NanoSpec.LLM).absolutePath,
+                    embedding = File(d, NanoSpec.EMBEDDING).absolutePath,
+                    tokenizer = File(d, NanoSpec.TOKENIZER).absolutePath,
+                    itn = true),
+                numThreads = 4),
         )
         return OfflineRecognizer(null, cfg).also { off = it }
     }
-    /** 第二遍：把整段录音（只在内存里）交给 SenseVoice 重新认一遍。出错返回 null（保留第一遍的字）。 */
-    fun refine(c: Context, pcm: FloatArray, n: Int): String? = try {
-        val r = offline(c)
-        val st = r.createStream()
-        st.acceptWaveform(if (n == pcm.size) pcm else pcm.copyOf(n), RATE)
-        r.decode(st)
-        val t = r.getResult(st).text
-        st.release()
-        t
-    } catch (t: Throwable) { Log.w(TAG, "refine: $t"); null }
+    /** 精修在这条线程上跑：超时了也不打断它（native 里停不下来），只是不等它；它还在跑时下一句就不精修。 */
+    private val refiner = Executors.newSingleThreadExecutor { r -> Thread(r, "asr-hq").apply { isDaemon = true } }
+    @Volatile private var refineBusy = false
+    /** 用户课表里的课名，当热词（逗号分隔）。 */
+    fun hotwords(c: Context): String = try { NanoSpec.hotwords(Term.desired(c).map { it.name }) } catch (t: Throwable) { "" }
+    /**
+     * 第二遍：把整段录音（只在内存里）交给 Fun-ASR-Nano 重新认一遍，最多等 NanoSpec.TIMEOUT_MS。
+     * 出错、超时、上一次还没跑完都返回 null（保留第一遍的字）。
+     */
+    fun refine(c: Context, pcm: FloatArray, n: Int): String? {
+        if (refineBusy) { Log.w(TAG, "refine: previous still running"); return null }
+        val samples = if (n == pcm.size) pcm else pcm.copyOf(n)
+        val hw = hotwords(c)
+        refineBusy = true
+        val f = try {
+            refiner.submit<String> {
+                try {
+                    val t0 = SystemClock.elapsedRealtime()
+                    val r = offline(c)
+                    val st = r.createStream()
+                    if (hw.isNotEmpty()) st.setOption("hotwords", hw)
+                    st.acceptWaveform(samples, RATE)
+                    r.decode(st)
+                    val t = r.getResult(st).text
+                    st.release()
+                    Log.i(TAG, "refine ${samples.size / RATE}s audio in ${SystemClock.elapsedRealtime() - t0}ms")
+                    t
+                } finally { refineBusy = false }
+            }
+        } catch (t: Throwable) { refineBusy = false; Log.w(TAG, "refine submit: $t"); return null }
+        return try { f.get(NanoSpec.TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+        catch (t: java.util.concurrent.TimeoutException) { Log.w(TAG, "refine: timeout"); null }
+        catch (t: Throwable) { Log.w(TAG, "refine: $t"); null }
+    }
 
     // ---- 下载 ----
     @Volatile private var cancelDl = false
@@ -206,20 +236,23 @@ object Voice {
         ver.value++
     }
 
-    /** 用 HttpURLConnection 下载（跟随跳转：GitHub release 会跳到对象存储）。 */
-    object HttpFetch : AsrFetch {
-        override fun open(url: String): AsrBody {
+    /** 用 HttpURLConnection 下载（跟随跳转：GitHub release 会跳到对象存储）；from > 0 时带 Range 断点续传。 */
+    object HttpFetch : AsrFetch, RangeFetch {
+        override fun open(url: String): AsrBody = open(url, 0L)
+        override fun open(url: String, from: Long): AsrBody {
             var u = url
             repeat(6) {
                 val con = URL(u).openConnection() as HttpURLConnection
                 con.connectTimeout = 10_000; con.readTimeout = 20_000
                 con.instanceFollowRedirects = false
                 con.setRequestProperty("User-Agent", "ZhishiAI")
+                if (from > 0) con.setRequestProperty("Range", "bytes=$from-")
                 val rc = con.responseCode
                 if (rc in 300..399) {
                     val loc = con.getHeaderField("Location") ?: throw IOException("redirect without location")
                     con.disconnect(); u = URL(URL(u), loc).toString(); return@repeat
                 }
+                if (rc == 206 && from > 0) return AsrBody(con.contentLengthLong, con.inputStream, from)
                 if (rc != 200) { con.disconnect(); throw IOException("HTTP $rc") }
                 return AsrBody(con.contentLengthLong, con.inputStream)
             }
@@ -311,11 +344,12 @@ object Voice {
                     st.inputFinished()
                     while (r.isReady(st)) r.decode(st)
                     push(r.getResult(st).text)
-                    // 第二遍：SenseVoice 认整段（带标点）；认不出或出错就留着第一遍的
+                    // 第二遍：Fun-ASR-Nano 认整段（带标点）；出错、认成空的、超时就留着第一遍的
                     if (!cancel && TwoPass.use(hq, true, this.n)) {
+                        main.post { if (!cancel) refining.value = true }
                         val better = refine(c, pcm, this.n)
                         val out = TwoPass.pick(last, better)
-                        main.post { if (!cancel) live.value = out }
+                        main.post { refining.value = false; if (!cancel) live.value = out }
                     }
                 }
                 pcm = FloatArray(0); this.n = 0
@@ -326,7 +360,7 @@ object Voice {
             } finally {
                 try { ar?.release() } catch (e: Exception) {}
                 pcm = FloatArray(0); n = 0
-                main.post { if (session === this) { session = null; recording.value = false; finishing.value = false; armed.value = false; latched.value = false } }
+                main.post { if (session === this) { session = null; recording.value = false; finishing.value = false; refining.value = false; armed.value = false; latched.value = false } }
             }
         }
 
@@ -335,219 +369,15 @@ object Voice {
 
     private var session: Session? = null
 
-    // ---- 系统语音识别 ----
-    /** 设置：优先用系统识别（默认开）。 */
-    fun preferSystem(c: Context): Boolean = try { prefs(c).getBoolean("sys", true) } catch (x: ClassCastException) { true }
-    fun setPreferSystem(c: Context, on: Boolean) { prefs(c).edit().putBoolean("sys", on).apply(); sysBroken = false; ver.value++ }
-    /** 手机上有没有可用的系统识别服务（Android 11+ 要在清单里声明 queries RecognitionService 才看得到）。 */
-    fun systemAvailable(c: Context): Boolean = try { SpeechRecognizer.isRecognitionAvailable(c) } catch (t: Throwable) { false }
-    /** 这次运行里系统识别报过「用不了」（不支持这种语言、录不了音……）：之后都用离线的。 */
-    @Volatile var sysBroken = false
-    fun engine(c: Context): VoiceFlow.Engine = VoiceFlow.engine(preferSystem(c), systemAvailable(c), sysBroken, engineOk)
-    /** 主按钮按下去该干什么（和原来一样，只是用系统识别时不需要下载模型）。 */
-    fun press(c: Context): VoiceFlow.Press {
-        val sys = engine(c) == VoiceFlow.Engine.SYSTEM
-        return VoiceFlow.press(engineOk || sys, installed(c), dl.value.busy, perm(c), active, system = sys)
-    }
+    /** 主按钮按下去该干什么。 */
+    fun press(c: Context): VoiceFlow.Press =
+        VoiceFlow.press(engineOk, installed(c), dl.value.busy, perm(c), active, offerHq = !hqOffered && engineOk && hqOn(c) && !hqInstalled(c))
 
-    /** 这次运行里用成功过（出过字）的系统识别服务：之后先用它。 */
-    @Volatile var sysWorking: String? = null
-
-    /**
-     * 要按顺序试的系统识别服务（VoiceFlow.sysOrder）。列不出来（个别系统查不到）就只有一个 null = 系统默认的。
-     * Android 11+ 要在清单的 queries 里声明 RecognitionService 才查得到（已声明）。
-     */
-    fun sysChain(c: Context): List<ComponentName?> {
-        val found = try {
-            c.packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
-                .mapNotNull { it.serviceInfo }
-                .filter { it.exported && (it.permission == null || c.checkSelfPermission(it.permission) == PackageManager.PERMISSION_GRANTED) }
-                .map { ComponentName(it.packageName, it.name).flattenToString() }
-        } catch (t: Throwable) { Log.w(TAG, "query recognition services: $t"); emptyList() }
-        // 「设置 → 默认语音识别」选的那个；有的系统读不到（Android 12+ 的隐藏设置项会抛异常），就按「非谷歌优先」排
-        val def = try {
-            android.provider.Settings.Secure.getString(c.contentResolver, "voice_recognition_service")
-                ?.takeIf { it.isNotBlank() }?.let { ComponentName.unflattenFromString(it)?.flattenToString() }
-        } catch (t: Throwable) { null }
-        val order = VoiceFlow.sysOrder(found, def, sysWorking)
-        Log.i(TAG, "recognition services $order (default $def, working $sysWorking)")
-        return if (order.isEmpty()) listOf(null) else order.map { ComponentName.unflattenFromString(it) }
-    }
-
-    /**
-     * 系统识别的一次输入（全部在主线程）：一句说完、用户还没点结束就接着听，几句拼起来。
-     * 按 chain 的顺序试识别服务：一个服务还没出字就报错（或 5 秒没反应），悄悄换下一个；
-     * 全都不行就这次运行里改用离线识别（sysBroken）。
-     */
-    private class SysSession(val c: Context, val err: (String) -> Unit, val chain: List<ComponentName?>) {
-        var stopReq = false
-        var cancel = false
-        private var done = false
-        private val segs = ArrayList<String>()
-        private var partial = ""
-        private val t0 = SystemClock.elapsedRealtime()
-        private var sr: SpeechRecognizer? = null
-        /** 正在试 chain 里的第几个；gen 每换一个识别器加 1，旧识别器迟到的回调不理。 */
-        private var idx = -1
-        private var gen = 0
-        private var cur: ComponentName? = null
-        private var readyAt = -1L
-        private var began = false
-        private var gotText = false
-        private var lastCode = 0
-
-        private fun name() = cur?.flattenToString() ?: "default"
-
-        /** 开始：从第一个服务试起；一个都起不来返回 false。 */
-        fun begin(): Boolean = startNext()
-
-        /** 起下一个能起来的服务（创建 / startListening 抛异常的直接跳过）。 */
-        private fun startNext(): Boolean {
-            try { sr?.destroy() } catch (t: Throwable) {}
-            sr = null
-            while (idx + 1 < chain.size) {
-                idx++
-                cur = chain[idx]
-                readyAt = -1L; began = false
-                val g = ++gen
-                try {
-                    Log.i(TAG, "system asr try ${idx + 1}/${chain.size}: ${name()}")
-                    val r = cur?.let { SpeechRecognizer.createSpeechRecognizer(c, it) } ?: SpeechRecognizer.createSpeechRecognizer(c)
-                    sr = r
-                    r.setRecognitionListener(Listener(g))
-                    r.startListening(intent())
-                    // 有的服务绑不上也不回调：5 秒连 ready 都没有就当它坏了
-                    main.postDelayed({ if (g == gen && !done && readyAt < 0 && !began && !gotText) onError(g, VoiceFlow.NO_RESPONSE) }, VoiceFlow.READY_TIMEOUT_MS)
-                    return true
-                } catch (t: Throwable) {
-                    Log.w(TAG, "system asr start ${name()}: $t")
-                    try { sr?.destroy() } catch (x: Throwable) {}
-                    sr = null
-                }
-            }
-            return false
-        }
-
-        private fun intent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, VoiceFlow.sysLang(Tr.lang))
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, c.packageName)
-            // 停顿多久算说完（很多识别服务不理这两个，就用它自己的）
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
-        }
-        private fun first(b: Bundle?): String? = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-        private fun show() { if (!cancel) live.value = VoiceFlow.spoken(segs, partial) }
-        /** 这个服务出字了：记住它，之后先用它。 */
-        private fun heard(t: String?) {
-            if (gotText || t.isNullOrBlank()) return
-            gotText = true
-            val n = cur?.flattenToString()
-            if (n != null && sysWorking != n) { sysWorking = n; Log.i(TAG, "system asr works: $n") }
-        }
-
-        /** 点结束：让识别服务把最后一点认完（onResults 里收尾）；有的服务不回，3 秒后自己收尾。 */
-        fun requestStop() {
-            stopReq = true
-            try { sr?.stopListening() } catch (t: Throwable) {}
-            main.postDelayed({ finish() }, 3000)
-        }
-        fun cancelNow() { cancel = true; try { sr?.cancel() } catch (t: Throwable) {}; finish() }
-
-        fun finish() {
-            if (done) return
-            done = true
-            if (!cancel) { if (partial.isNotBlank()) { segs += partial.trim(); partial = "" }; show() }
-            try { sr?.destroy() } catch (t: Throwable) {}
-            sr = null
-            if (sys === this) { sys = null; recording.value = false; finishing.value = false; armed.value = false; latched.value = false }
-        }
-
-        /** 所有系统识别服务都试过了：这次运行里改用离线识别。 */
-        private fun exhausted() {
-            Log.w(TAG, "system asr: all ${chain.size} service(s) failed, last error $lastCode")
-            sysBroken = true
-            val tag = VoiceFlow.codeTag(lastCode)
-            when (VoiceFlow.sysExhausted(engineOk, installed(c))) {
-                // 改用离线：高精度模型没下就问要不要下（准得多、带标点），下好之前先用小模型
-                VoiceFlow.Exhausted.OFFLINE -> { err(tr("系统语音识别用不了，已改用离线识别，再点一下说话") + tag); offerDialog(c)?.let { dialog.value = it } }
-                VoiceFlow.Exhausted.NEED_MODEL -> { err(tr("系统语音识别用不了，先下载离线语音模型，下载好再点一下说话") + tag); dialog.value = offerDialog(c) ?: "model" }
-                VoiceFlow.Exhausted.NONE -> err(tr("系统语音识别用不了") + tag)
-            }
-            finish()
-        }
-
-        private inner class Listener(val g: Int) : RecognitionListener {
-            private fun ok() = g == gen && !done
-            override fun onReadyForSpeech(params: Bundle?) { if (ok() && readyAt < 0) readyAt = SystemClock.elapsedRealtime() }
-            override fun onBeginningOfSpeech() { if (ok()) began = true }
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-            override fun onPartialResults(b: Bundle?) { if (!ok()) return; first(b)?.let { partial = it; heard(it) }; show() }
-            override fun onResults(b: Bundle?) {
-                if (!ok()) return
-                val t = first(b)?.trim().orEmpty()
-                heard(t)
-                if (t.isNotEmpty()) segs += t
-                partial = ""; show()
-                if (VoiceFlow.sysContinue(stopReq, cancel, recording.value, SystemClock.elapsedRealtime() - t0, MAX_MS)) {
-                    readyAt = -1L; began = false
-                    try { sr?.startListening(intent()) } catch (x: Throwable) { Log.w(TAG, "system asr restart: $x"); finish() }
-                } else finish()
-            }
-            override fun onError(error: Int) = this@SysSession.onError(g, error)
-        }
-
-        fun onError(g: Int, error: Int) {
-            if (g != gen || done) return
-            lastCode = error
-            Log.w(TAG, "system asr error $error from ${name()}")
-            val readyMs = if (readyAt < 0) null else SystemClock.elapsedRealtime() - readyAt
-            if (!cancel && VoiceFlow.sysFailover(error, gotText, began, readyMs, stopReq, appHasMic = granted(c))) {
-                // 这个服务一个字都没出就坏了（国内连不上谷歌等）：换下一个
-                partial = ""
-                if (!startNext()) exhausted()
-                return
-            }
-            val had = segs.isNotEmpty() || partial.isNotBlank()
-            val tag = VoiceFlow.codeTag(error)
-            when (VoiceFlow.sysErr(error)) {
-                VoiceFlow.SysErr.QUIET -> {
-                    // 说完一句后的停顿也会报「没听到」：用户还没点结束就接着听
-                    if (VoiceFlow.sysContinue(stopReq, cancel, recording.value, SystemClock.elapsedRealtime() - t0, MAX_MS)) {
-                        try { readyAt = -1L; began = false; sr?.cancel(); sr?.startListening(intent()); return } catch (x: Throwable) {}
-                    }
-                }
-                VoiceFlow.SysErr.PERMISSION -> err(tr("没有麦克风权限，用不了语音输入") + tag)
-                VoiceFlow.SysErr.NETWORK -> if (!had) err(tr("系统语音识别没连上网络，换个网络再试，或者在「AI 设置」里改用离线识别") + tag)
-                VoiceFlow.SysErr.RETRY -> if (!had && !stopReq) err(tr("语音识别出错了，再试一次") + tag)
-                VoiceFlow.SysErr.BROKEN -> if (!had) {
-                    sysBroken = true
-                    err((if (engineOk) tr("系统语音识别用不了，已改用离线识别，再点一下说话") else tr("系统语音识别用不了")) + tag)
-                }
-            }
-            finish()
-        }
-    }
-    private var sys: SysSession? = null
-
-    /** 开始录（调用前已确认有模型 / 有系统识别、有权限）。 */
+    /** 开始录（调用前已确认有模型、有权限）。 */
     fun start(c: Context, onError: (String) -> Unit) {
-        if (session != null || sys != null) return
+        if (session != null) return
         live.value = ""; armed.value = false; latched.value = false
         recording.value = true; finishing.value = false
-        if (engine(c) == VoiceFlow.Engine.SYSTEM) {
-            val s = SysSession(c.applicationContext, onError, sysChain(c))
-            sys = s
-            if (s.begin()) return
-            // 一个都起不来：这次运行里改用离线的
-            sys = null; sysBroken = true
-            if (!engineOk || !installed(c)) { recording.value = false; onError(tr("系统语音识别用不了")); offerDialog(c)?.let { dialog.value = it }; return }
-        }
         val s = Session(c.applicationContext, onError)
         session = s
         Thread { s.run() }.apply { isDaemon = true; name = "asr-record" }.start()
@@ -556,17 +386,11 @@ object Voice {
     /** 松手：commit = 留下识别的字（再等最后一点识别完），否则取消。 */
     fun stop(commit: Boolean) {
         latched.value = false
-        sys?.let { y ->
-            recording.value = false
-            if (commit) { finishing.value = true; y.requestStop() }
-            else { y.cancelNow(); finishing.value = false; armed.value = false; live.value = ""; cancelled.value++ }
-            return
-        }
         val s = session
         if (s == null) { recording.value = false; finishing.value = false; armed.value = false; return }
         recording.value = false
         if (commit) { finishing.value = true; s.stop = true }
-        else { s.cancel = true; finishing.value = false; armed.value = false; live.value = ""; cancelled.value++ }
+        else { s.cancel = true; finishing.value = false; refining.value = false; armed.value = false; live.value = ""; cancelled.value++ }
     }
 
     /** 调试钩子用：把一个 16kHz 单声道 16 位 wav 喂给识别器，返回文字。 */
@@ -648,7 +472,7 @@ fun VoiceModelDialog(onClose: () -> Unit, onReady: () -> Unit) {
 }
 
 /**
- * 改用离线识别时的下载框：缺高精度模型（SenseVoice，准得多、带标点）就提示下载，小模型也没有就一起下。
+ * 按主按钮时的下载框：缺高精度模型（Fun-ASR-Nano，准得多、带标点）就提示下载，小模型也没有就一起下。
  * 下好之前小模型照样能用；下载在后台进行，可以收起。
  */
 @Composable
@@ -668,9 +492,9 @@ fun VoiceModelsDialog(onClose: () -> Unit, onReady: () -> Unit) {
         title = { Text(if (needBase) tr("下载语音模型") else tr("下载高精度识别模型"), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = C.Ink) },
         text = {
             Column {
-                Text(if (needBase) tr("系统语音识别用不了，改用手机上的离线识别。要先下载中文语音模型（{0}）；同时下载高精度识别模型（{1}）后，说完会用 SenseVoice 把整段重认一遍，准得多，还带标点。高精度模型下好之前先用普通识别。建议连上 Wi-Fi 再下载。",
-                        AsrSpec.mb(AsrSpec.SIZE), AsrSpec.mb(SenseVoiceSpec.SIZE))
-                    else tr("现在用的是手机上的离线识别。下载高精度识别模型（{0}）后，说完会用 SenseVoice 把整段重认一遍，准得多，还带标点。下好之前先用普通识别。建议连上 Wi-Fi 再下载。", AsrSpec.mb(SenseVoiceSpec.SIZE)),
+                Text(if (needBase) tr("语音输入在手机上离线识别，声音不会上传。要先下载中文语音模型（{0}）；同时下载高精度识别模型 Fun-ASR-Nano（{1}）后，说完会把整段重认一遍，准得多，还带标点。高精度模型下好之前先用普通识别。模型很大，请连上 Wi-Fi 再下载。",
+                        AsrSpec.mb(AsrSpec.SIZE), AsrSpec.mb(NanoSpec.SIZE))
+                    else tr("下载高精度识别模型 Fun-ASR-Nano（{0}）后，说完会把整段重认一遍，准得多，还带标点。下好之前先用普通识别；中途断了下次会接着下。模型很大，请连上 Wi-Fi 再下载。", AsrSpec.mb(NanoSpec.SIZE)),
                     fontSize = 14.sp, color = C.Soft, lineHeight = 20.sp)
                 if (needBase && !baseHas && b.phase != AsrDl.Phase.IDLE) DlLine(tr("语音模型："), b, asrProgressText(b))
                 if (needHq && !hqHas && h.phase != AsrDl.Phase.IDLE) DlLine(tr("高精度模型："), h, if (h.phase == AsrDl.Phase.FAILED) asrErrorText(h.error) else hqProgressText(h))
@@ -723,12 +547,7 @@ fun VoiceSettings() {
     val has = remember(Voice.ver.value, s.phase) { Voice.installed(c) }
     val bytes = remember(Voice.ver.value, has) { if (has) Voice.installer(c).bytes() else 0L }
     var confirm by remember { mutableStateOf(false) }
-    val sysOn = remember(Voice.ver.value) { Voice.preferSystem(c) }
-    val sysHas = remember(Voice.ver.value) { Voice.systemAvailable(c) }
     SectionTitle(tr("语音输入"), tr("AI 助手正中间的主按钮：轻点说话、再点结束；也可以按住说、松开结束、上滑取消。"))
-    Toggle(tr("优先用手机系统的语音识别"), tr("用手机自带的语音识别，通常更准、带标点（有的手机会联网识别）。手机没有系统语音识别时，自动用下面的离线模型。"), sysOn) { Voice.setPreferSystem(c, it) }
-    Text(if (sysHas) tr("这台手机有系统语音识别") else tr("这台手机没有系统语音识别，会用离线模型"), fontSize = 13.sp, color = C.Soft, lineHeight = 18.sp,
-        modifier = Modifier.padding(start = 6.dp, top = 2.dp, bottom = 8.dp))
     Text(tr("离线识别（在手机上识别，不联网、不上传）"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = C.Ink, modifier = Modifier.padding(start = 6.dp, top = 6.dp))
     val status = when {
         !Voice.engineOk -> tr("这台手机用不了离线语音输入")
@@ -751,8 +570,8 @@ fun VoiceSettings() {
 }
 
 /**
- * 「高精度识别」：边说边用小模型出字，说完再用 SenseVoice 大模型把整段重新认一遍（更准、带标点）。
- * 打开时没有模型就下载（约 166 MB，sha256 校验）；关掉就回到原来的单遍识别（模型留着，可以删）。
+ * 「高精度识别」：边说边用小模型出字，说完再用 Fun-ASR-Nano 把整段重新认一遍（更准、带标点）。
+ * 打开时没有模型就下载（约 1 GB，逐个文件校验 sha256、断点续传）；关掉就回到原来的单遍识别（模型留着，可以删）。
  */
 @Composable
 private fun HqVoiceSettings() {
@@ -764,12 +583,12 @@ private fun HqVoiceSettings() {
     val bytes = remember(v, has) { if (has) Voice.hqInstaller(c).bytes() else 0L }
     var confirm by remember { mutableStateOf(false) }
     Spacer(Modifier.height(14.dp))
-    Toggle(tr("高精度识别"), tr("手机自带的语音识别用不了时，会改用手机上的离线识别；打开高精度识别，说完再用 SenseVoice 大模型把整段重认一遍，离线结果准得多，还带标点。要另外下载约 {0} 的模型，只在手机上运行。默认打开。", AsrSpec.mb(SenseVoiceSpec.SIZE)), on) { Voice.setHq(c, it) }
+    Toggle(tr("高精度识别"), tr("说完再用 Fun-ASR-Nano 大模型把整段重认一遍，中文准得多，还带标点；你课表里的课名会优先认出来。要另外下载约 {0} 的模型，只在手机上运行；精修超过 20 秒就先用普通识别的结果。默认打开。", AsrSpec.mb(NanoSpec.SIZE)), on) { Voice.setHq(c, it) }
     val status = when {
         has -> tr("高精度模型已下载（{0}）", AsrSpec.mb(bytes))
         s.busy -> hqProgressText(s)
-        s.phase == AsrDl.Phase.FAILED -> if (s.error == AsrDl.Err.SPACE) tr("手机存储空间不够，至少要留出 {0}", AsrSpec.mb(SenseVoiceSpec.SIZE + SenseVoiceSpec.UNPACKED + 16_000_000)) else asrErrorText(s.error)
-        on -> tr("高精度模型还没下载（{0}），下载好之前先用普通识别", AsrSpec.mb(SenseVoiceSpec.SIZE))
+        s.phase == AsrDl.Phase.FAILED -> if (s.error == AsrDl.Err.SPACE) tr("手机存储空间不够，至少要留出 {0}", AsrSpec.mb(NanoSpec.SIZE + 16_000_000)) else asrErrorText(s.error)
+        on -> tr("高精度模型还没下载（{0}），下载好之前先用普通识别", AsrSpec.mb(NanoSpec.SIZE))
         else -> null
     }
     if (status != null) Text(status, fontSize = 13.sp, color = if (s.phase == AsrDl.Phase.FAILED && !has) C.ClayDeep else C.Soft, lineHeight = 18.sp, modifier = Modifier.padding(start = 6.dp, top = 2.dp))
@@ -779,9 +598,9 @@ private fun HqVoiceSettings() {
     when {
         s.busy -> GhostButton(tr("取消下载"), Modifier.fillMaxWidth()) { Voice.cancelHqDownload() }
         has -> GhostButton(tr("删除高精度模型"), Modifier.fillMaxWidth()) { confirm = true }
-        on -> GhostButton(tr("下载高精度模型（{0}）", AsrSpec.mb(SenseVoiceSpec.SIZE)), Modifier.fillMaxWidth()) { Voice.downloadHq(c) }
+        on -> GhostButton(tr("下载高精度模型（{0}）", AsrSpec.mb(NanoSpec.SIZE)), Modifier.fillMaxWidth()) { Voice.downloadHq(c) }
     }
-    if (confirm) ConfirmDialog(tr("删除高精度模型？"), tr("删掉后语音输入只用普通识别；要用高精度识别得重新下载（{0}）。", AsrSpec.mb(SenseVoiceSpec.SIZE)), tr("删除"),
+    if (confirm) ConfirmDialog(tr("删除高精度模型？"), tr("删掉后语音输入只用普通识别；要用高精度识别得重新下载（{0}）。", AsrSpec.mb(NanoSpec.SIZE)), tr("删除"),
         onYes = { confirm = false; Voice.deleteHq(c) }, onNo = { confirm = false })
 }
 

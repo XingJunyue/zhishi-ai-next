@@ -248,8 +248,10 @@ class TodoTest {
 
     /** 知时 AI Next：新功能指引只有这一版的改版说明；教程里不再提皮肤。 */
     @Test fun whatsNewIsTheNextRedesign() {
-        assertEquals(listOf("jwai", "next1"), Tour.WHATS_NEW.map { it.id })
-        val j = Tour.WHATS_NEW.first().pages.joinToString { it.title + it.body }
+        assertEquals(listOf("nano", "jwai", "next1"), Tour.WHATS_NEW.map { it.id })
+        val n = Tour.WHATS_NEW.first().pages.joinToString { it.title + it.body }
+        assertTrue(n.contains("Fun-ASR-Nano") && n.contains("1010 MB") && n.contains("离线识别"))
+        val j = Tour.WHATS_NEW.first { it.id == "jwai" }.pages.joinToString { it.title + it.body }
         assertTrue(j.contains("AI 帮我找课表") && j.contains("密码框") && j.contains("重新查看新手引导"))
         val t = Tour.WHATS_NEW.first { it.id == "next1" }.pages.joinToString { it.title + it.body }
         assertTrue(t.contains("没有皮肤") && t.contains("撤销") && t.contains("高精度识别") && t.contains("166 MB"))
