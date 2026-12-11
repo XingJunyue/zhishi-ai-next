@@ -44,6 +44,9 @@ import androidx.compose.ui.unit.dp
 //    着色器 4 层格子（每格至多一颗），降级 Canvas 用一池尘粒（GemSpec.dust）。
 // 4. 动：打开面板 / 开始听时，光晕和星尘从最底边快速往上涌（前沿 0.7 秒内按四次方减速，到约 1/3 屏高时明显慢下来，
 //    前沿有一道亮带），之后一直保持完整：慢慢上浮 + 星星一样轻轻闪 + 彩色团漂，直到面板收起。在听时音量让光晕轻轻鼓起、尘粒更亮。
+//    next-38（用户：星尘的样子不变，但以前的呼吸和波浪被吞掉了）：光晕有机呼吸（GemSpec.glowBreath，value noise，忽深忽浅、
+//    左右不同步：底边光 / 两臂变厚变薄、整体忽明忽暗）；底部多一片「波峰以下的光体」，上沿是两道横向传播的波（GemSpec.wave），
+//    沿上沿有一道带色的亮线（浅色底加重，明度满不发灰）；星尘整列跟着波峰上下起伏（GemSpec.ride），在波峰附近更多。
 // 5. 在想：光晕 / 星尘 / 光边约 0.9 秒缓入缓出地往下沉着淡掉，同时顶上垂下一层色相慢转的粉彩（两者重叠交接）；离开在想反过来，
 //    光晕从 35% 大小轻轻再涌一次。
 // API 33+ 用 AGSL 着色器（只在底部 42% 跑，在想时加顶上那块）；更老的 / 着色器出错时用 Canvas 降级。
@@ -88,6 +91,10 @@ float enoise(float s, float y, float n) {
   return mix(a, b, uy);
 }
 float breath(float s) { return 0.65 * enoise(s, 0.11 * t, 7.0) + 0.35 * enoise(s + 0.37, 0.23 * t + 5.0, 17.0); }
+// 光晕的有机呼吸（横向 × 时间的 value noise）和流动的波（两道横向传播的正弦）
+float gbreath(float u) { return 0.6 * enoise(u, 0.35 * t, 3.0) + 0.4 * enoise(u + 0.37, 0.8 * t + 5.0, 5.0); }
+float wave(float u) { return 0.6 * sin(TAU * (1.4 * u - 0.45 * t)) + 0.4 * sin(TAU * (2.6 * u + 0.3 * t) + 2.1); }
+float crestY(float s0, float b, float wv) { return 0.115 * sqrt(max(s0, 0.03)) * (0.8 + 0.4 * b) * (1.0 + 0.28 * wv); }
 
 float3 hsv(float h, float s, float v) {
   float3 p = abs(fract(fract(h) + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
@@ -119,15 +126,17 @@ float sdRR(float2 p) {
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
 }
 half4 over(half4 top, half4 under) { return top + under * (1.0 - top.a); }
-// U 形光晕：正中一团 + 底边薄光 + 两个下角往上的两臂；HALO_TOP（0.40）以上为 0
-float halo(float u, float yb, float s0) {
+// U 形光晕：正中一团 + 底边薄光（随呼吸变厚变薄）+ 两个下角往上的两臂 + 波峰以下的光体（上沿随波起伏）；HALO_TOP（0.40）以上为 0
+float halo(float u, float yb, float s0, float b, float wv) {
   if (yb >= 0.40) return 0.0;
   float s = max(s0, 0.03); float x = u - 0.5;
-  float und = 1.0 + 0.06 * sin(TAU * (1.3 * u + 0.06 * t)) + 0.04 * sin(TAU * (2.7 * u - 0.09 * t) + 1.7);
+  float und = 1.0 + 0.04 * wv;
   float cy = yb / (0.10 * s * und); float core = exp(-((x / 0.40) * (x / 0.40) + cy * cy));
-  float band = exp(-yb / (0.045 * s * und));
-  float ay = yb / (0.27 * s); float arm = exp(-(0.5 - abs(x)) / 0.085) * exp(-ay * ay);
-  float h = 1.0 - (1.0 - core) * (1.0 - 0.75 * band) * (1.0 - 0.8 * arm);
+  float band = exp(-yb / (0.045 * s * (0.8 + 0.4 * b) * (1.0 + 0.15 * wv)));
+  float ay = yb / (0.27 * s * (0.9 + 0.2 * b)); float arm = exp(-(0.5 - abs(x)) / 0.085) * exp(-ay * ay);
+  float c = crestY(s0, b, wv);
+  float body = 1.0 - smoothstep(c - 0.05, c + 0.008, yb);
+  float h = 1.0 - (1.0 - core) * (1.0 - 0.75 * band) * (1.0 - 0.8 * arm) * (1.0 - 0.45 * body);
   return h * (1.0 - smoothstep(0.30, 0.40, yb));
 }
 // 左粉紫 → 中蓝 → 右青绿，彩色团慢慢漂
@@ -157,13 +166,21 @@ half4 main(float2 p) {
   }
   if (yb < 0.42 && vis > 0.001) {
     float hue = haloHue(u);
-    // ---- U 形光晕（正中冰白，往外到低饱和的霓虹色）+ 涌出时前沿的亮带 ----
-    float hh = halo(u, yb, sr);
+    float gb = gbreath(u); float wv = wave(u);
+    float cr = crestY(sr, gb, wv);
+    float tfade = 1.0 - smoothstep(0.30, 0.40, yb);
+    // ---- U 形光晕（正中冰白，往外到低饱和的霓虹色；有机呼吸、上沿随波起伏）+ 涌出时前沿的亮带 ----
+    float hh = halo(u, yb, sr, gb, wv);
     float fb = frontBand(yb);
     float ax = (u - 0.5) / 0.5; float by = yb / (0.30 * max(sr, 0.03)); float dd0 = sqrt(ax * ax + by * by);
     float sat = (dark > 0.5 ? 0.04 + 0.46 * smoothstep(0.12, 0.8, dd0) : 0.12 + 0.48 * smoothstep(0.10, 0.75, dd0)) * (1.0 - 0.6 * fb);
-    float ha = clamp(pow(clamp(hh + 0.5 * fb, 0.0, 1.0), 0.85) * 0.97 * (0.82 + 0.18 * e), 0.0, 1.0) * vis;
+    float ha = clamp(pow(clamp(hh + 0.5 * fb, 0.0, 1.0), 0.85) * 0.97 * (0.82 + 0.18 * e) * (0.8 + 0.28 * gb), 0.0, 1.0) * vis;
     col = over(half4(hsv(hue, sat, 1.0) * ha, ha), col);
+    // ---- 波峰亮线：沿着起伏的上沿，浅色底上带色（明度满，不发灰）----
+    float dcr = yb - cr;
+    float rim = 0.7 * exp(-(dcr / 0.010) * (dcr / 0.010)) + 0.3 * exp(-(dcr / 0.03) * (dcr / 0.03));
+    float rma = rim * (dark > 0.5 ? 0.30 : 0.42) * (0.8 + 0.28 * gb) * tfade * vis * clamp(2.0 * sr, 0.0, 1.0);
+    col = over(half4(hsv(hue, dark > 0.5 ? 0.30 : 0.50, 1.0) * rma, rma), col);
     // ---- 光边：只留下半段（U 的两臂），颜色跟着同一位置的光晕 ----
     float depth = max(-sd, 0.0);
     if (depth < maxD) {
@@ -179,14 +196,16 @@ half4 main(float2 p) {
       col = over(half4(hsv(hue, dark > 0.5 ? 0.25 : 0.35, 1.0) * ra, ra), col);
     }
     // ---- 星尘：4 层格子，慢慢上浮 + 涌出时跟着前沿冲上去（riseDp），只在放宽的光晕里看得见 ----
-    float dm = clamp(smoothstep(0.03, 0.35, halo(u, yb, sr * 1.25)) + fb, 0.0, 1.0);
+    float dcm = (yb - crestY(sr * 1.25, gb, wv)) / 0.04;
+    float dm = clamp(smoothstep(0.03, 0.35, halo(u, yb, sr * 1.25, gb, wv)) + 0.5 * exp(-dcm * dcm) * tfade + fb, 0.0, 1.0);
     if (dm > 0.002) {
-      float x = p.x / dp; float y = yb * size.y / dp;
+      // 星尘随波起伏：整列跟着波峰上下（ride，dp），同时慢慢上浮
+      float x = p.x / dp; float y = yb * size.y / dp - 0.115 * sqrt(max(sr, 0.03)) * 0.28 * wv * size.y / dp;
       float pa = 0.0; float3 pc = float3(1.0);
       for (int L = 0; L < 4; L++) {
         float lf = float(L);
         float cs = 6.0 + 2.5 * lf;
-        float yy = y - (10.0 + 4.0 * lf) * t - (0.8 + 0.15 * lf) * riseDp;
+        float yy = y - (14.0 + 5.0 * lf) * t - (0.8 + 0.15 * lf) * riseDp;
         float i = floor(x / cs); float j = floor(yy / cs);
         float jw = mod(j, 251.0);
         if (hash(float2(i + 17.0 * lf, jw)) <= 0.35 + 0.3 * e) {
@@ -348,12 +367,26 @@ private fun DrawScope.gemFallback(t: Float, e: Float, corner: Float, gain: Float
             startY = 0f, endY = h * 0.6f), Offset.Zero, Size(w, h * 0.6f))
     }
     if (vis <= 0.001f) return
-    val g = GemSpec.haloAlpha(1f, e) * vis
+    val b0 = GemSpec.glowBreath(0.5f, t)
+    val g = GemSpec.haloAlpha(1f, e, b0) * vis
     val s = sr.coerceAtLeast(0.03f)
     val sat = if (dark) 0.46f else 0.55f
     fun hueBrush(sat0: Float, a: Float) = Brush.horizontalGradient(*(0..12).map { k -> val u = k / 12f; u to hc(GemSpec.haloHue(u, t), sat0, a) }.toTypedArray())
-    // 底边光（横向色相）
-    val bandTop = (0.16f * s).coerceAtMost(GemSpec.HALO_TOP)
+    // 波峰：起伏的上沿（随呼吸变厚变薄、随波往前流）——下面一片光体，上沿一道带色的亮线
+    val crest = androidx.compose.ui.graphics.Path(); val body = androidx.compose.ui.graphics.Path()
+    body.moveTo(0f, h)
+    for (k in 0..48) {
+        val u = k / 48f; val y = h * (1f - GemSpec.crestY(u, t, sr).coerceAtMost(GemSpec.HALO_TOP))
+        if (k == 0) crest.moveTo(0f, y) else crest.lineTo(u * w, y)
+        body.lineTo(u * w, y)
+    }
+    body.lineTo(w, h); body.close()
+    drawPath(body, hueBrush(sat, 0.40f * g))
+    val rimA = GemSpec.rimAlpha(dark) * GemSpec.breathGlow(b0) * vis * (2f * sr).coerceIn(0f, 1f)
+    drawPath(crest, hueBrush(GemSpec.rimSat(dark), 1f), alpha = 0.3f * rimA, style = Stroke(10.dp.toPx()))
+    drawPath(crest, hueBrush(GemSpec.rimSat(dark), 1f), alpha = 0.8f * rimA, style = Stroke(2.dp.toPx()))
+    // 底边光（横向色相，随呼吸变厚变薄）
+    val bandTop = (0.16f * s * GemSpec.breathSize(b0)).coerceAtMost(GemSpec.HALO_TOP)
     lowMasked(0f, bandTop) { drawRect(hueBrush(sat, g), Offset(0f, h * (1f - bandTop)), Size(w, h * bandTop)) }
     // 两臂：左下粉紫、右下青绿，沿边往上
     val armTop = (0.30f * s).coerceAtMost(GemSpec.HALO_TOP)
@@ -387,7 +420,9 @@ private fun DrawScope.gemFallback(t: Float, e: Float, corner: Float, gain: Float
     val n = (160 + 60 * e).toInt()
     for (k in 0 until n) {
         GemSpec.dust(k, t, riseDp, topDp, o)
-        val u = o[0]; val yb = o[1] * dp1 / h
+        val u = o[0]
+        o[1] += GemSpec.ride(u, t, sr, h / dp1)       // 随波起伏
+        val yb = o[1] * dp1 / h
         val a = o[3] * GemSpec.dustMask(u, yb, t, sr, front, pulse) * boost * vis * (if (dark) 0.9f else 0.95f)
         if (a < 0.02f) continue
         GemSpec.dustColor(o[4], u, t, dark, col)
