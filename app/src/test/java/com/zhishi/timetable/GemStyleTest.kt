@@ -108,9 +108,12 @@ class GemStyleTest {
             // 正中贴底最亮；整条底边都亮
             assertTrue(GemSpec.halo(0.5f, 0f, t, sr) > 0.95f)
             for (k in 0..20) assertTrue(GemSpec.halo(k / 20f, 0.005f, t, sr) > 0.7f)
-            // U 形：在 ~20% 屏高处，两个下角沿边还亮，正中已经很淡
-            val side = GemSpec.halo(0.01f, 0.2f, t, sr); val mid = GemSpec.halo(0.5f, 0.2f, t, sr)
-            assertTrue("side $side mid $mid", side > 0.3f && mid < 0.15f && side > 3 * mid)
+            // U 形：在 ~20% 屏高处（鼓起来时 24%，波峰随波起伏最高也在这以下），两个下角沿边还亮，正中已经很淡
+            val yq = if (sr > 1.1f) 0.24f else 0.2f
+            for (tt in listOf(t, t + 0.37f, t + 1.9f)) {
+                val side = GemSpec.halo(0.01f, yq, tt, sr); val mid = GemSpec.halo(0.5f, yq, tt, sr)
+                assertTrue("side $side mid $mid", side > 0.3f && mid < 0.15f && side > 3 * mid)
+            }
             // 往上淡、外缘柔
             assertTrue(GemSpec.halo(0.5f, 0.05f, t, sr) > GemSpec.halo(0.5f, 0.12f, t, sr))
         }
@@ -120,6 +123,45 @@ class GemStyleTest {
         assertTrue(GemSpec.dustBoost(1f) > GemSpec.dustBoost(0.2f))
         // 光边只在下半段
         assertEquals(1f, GemSpec.edgeVis(0.1f), 1e-6f); assertEquals(0f, GemSpec.edgeVis(GemSpec.HALO_TOP), 1e-6f)
+    }
+
+    @Test fun glowBreathesOrganicallyAndCrestFlows() {
+        // 呼吸：不规则（不是匀速正弦），起伏够大，左右不同步
+        val series = (0..400).map { GemSpec.glowBreath(0.5f, it * 0.1f) }
+        val steps = series.zipWithNext { a, b -> b - a }
+        assertTrue(series.max() - series.min() > 0.3f); assertTrue(steps.max() - steps.min() > 0.01f)
+        assertTrue((0..100).any { kotlin.math.abs(GemSpec.glowBreath(0.1f, it * 0.3f) - GemSpec.glowBreath(0.9f, it * 0.3f)) > 0.2f })
+        for (k in 0..999) assertTrue(kotlin.math.abs(GemSpec.glowBreath(k / 1000f, 3f) - GemSpec.glowBreath((k + 1) / 1000f, 3f)) < 0.05f)
+        // 同一点的光晕亮度 / 厚度随呼吸明显变化（不是静止的雾）
+        val pt = (0..200).map { GemSpec.halo(0.25f, 0.09f, it * 0.1f, 1f) }
+        assertTrue("halo breath ${pt.max() - pt.min()}", pt.max() - pt.min() > 0.1f)
+        assertTrue(GemSpec.breathGlow(1f) > GemSpec.breathGlow(0f) + 0.2f); assertTrue(GemSpec.breathSize(1f) > GemSpec.breathSize(0f) + 0.3f)
+        assertTrue(GemSpec.haloAlpha(1f, 0.2f, 1f) > GemSpec.haloAlpha(1f, 0.2f, 0f))
+        // 波峰：沿横向起伏（看得见：峰谷差 >= 屏高 4%），整体往前流（峰的位置随时间移动），一直在 HALO_TOP 下面
+        for (t in listOf(0f, 2f, 9f)) {
+            val cs = (0..200).map { GemSpec.crestY(it / 200f, t, 1f) }
+            assertTrue("crest swing ${cs.max() - cs.min()}", cs.max() - cs.min() > 0.04f)
+            assertTrue(cs.min() > 0.04f)
+            for (sr in listOf(1f, 1.3f)) for (k in 0..200) assertTrue(GemSpec.crestY(k / 200f, t, sr) < 0.22f)
+        }
+        fun peakAt(t: Float) = (0..400).maxBy { GemSpec.wave(it / 400f, t) } / 400f
+        assertTrue(kotlin.math.abs(peakAt(0f) - peakAt(0.4f)) > 0.02f)
+        assertTrue((0..100).all { kotlin.math.abs(GemSpec.wave(it / 100f, 3f)) <= 1f })
+        // 光体在波峰下面实、上面空；亮线贴着波峰
+        val c = GemSpec.crestY(0.4f, 1f, 1f)
+        assertTrue(GemSpec.waveBody(c - 0.06f, c) > 0.99f); assertEquals(0f, GemSpec.waveBody(c + 0.01f, c), 1e-6f)
+        assertEquals(1f, GemSpec.crestRim(c, c), 1e-6f); assertTrue(GemSpec.crestRim(c + 0.08f, c) < 0.05f)
+        // 浅色底上亮线更重、更带色；明度满不发灰
+        assertTrue(GemSpec.rimAlpha(false) > GemSpec.rimAlpha(true)); assertTrue(GemSpec.rimSat(false) > GemSpec.rimSat(true))
+        val rgb = FloatArray(3)
+        for (k in 0..20) { GemSpec.hsv(GemSpec.haloHue(k / 20f, 1f), GemSpec.rimSat(false), 1f, rgb); assertEquals(1f, rgb.max(), 1e-4f); assertTrue(rgb.max() - rgb.min() >= 0.45f) }
+        // 星尘随波起伏：整列跟着波峰上下（屏高 760 dp 时峰谷差 > 20 dp），波峰附近星尘更多
+        val rides = (0..200).map { GemSpec.ride(it / 200f, 2f, 1f, 760f) }
+        assertTrue(rides.max() - rides.min() > 20f)
+        assertEquals((GemSpec.crestY(0.3f, 2f, 1f) / GemSpec.breathSize(GemSpec.glowBreath(0.3f, 2f)) - GemSpec.CREST) * 760f, GemSpec.ride(0.3f, 2f, 1f, 760f), 1e-2f)
+        assertNotEquals(GemSpec.ride(0.3f, 0f, 1f, 760f), GemSpec.ride(0.3f, 1f, 1f, 760f), 1e-3f)
+        val cr = GemSpec.crestY(0.3f, 2f, 1.25f)
+        assertTrue(GemSpec.dustMask(0.3f, cr, 2f, 1f, 0f, 0f) > 0.5f)
     }
 
     @Test fun surgeRisesFastThenDeceleratesNearAThird() {
@@ -145,7 +187,7 @@ class GemStyleTest {
     }
 
     @Test fun stardustIsDenseTinyAndFloatsUp() {
-        // 格子模型：同一颗尘粒随时间慢慢往上（7–15 dp/s，空闲时间流速 0.7），涌出时跟着前沿冲上去（视差），左右轻晃
+        // 格子模型：同一颗尘粒随时间慢慢往上（10–20 dp/s，空闲时间流速 0.7），涌出时跟着前沿冲上去（视差），左右轻晃
         val o = FloatArray(2); var found = 0
         for (i in 0..40) for (L in 0 until GemSpec.D_LAYERS) {
             if (!GemSpec.cellDust(L, i, 5, 1f, 0f, 0.3f, o)) continue
@@ -157,7 +199,7 @@ class GemStyleTest {
         }
         assertTrue(found > 40)
         for (L in 0 until GemSpec.D_LAYERS) {
-            assertTrue(GemSpec.dRise(L) * GemSpec.speed(GemSpec.Mode.IDLE) in 6f..16f)
+            assertTrue(GemSpec.dRise(L) * GemSpec.speed(GemSpec.Mode.IDLE) in 9f..22f)
             assertTrue(GemSpec.dCell(L) <= 14f)                                  // 格子小 = 很多
         }
         // 极细：半径 0.25–0.95 dp
@@ -233,7 +275,7 @@ class GemStyleTest {
         assertTrue(GemSpec.gain(true, 0.5f) < GemSpec.gain(false, 0.5f))
         // 深色底上正中也要够亮（不是灰）：满光晕时不透明度 >= 0.8
         assertTrue(GemSpec.haloAlpha(1f, 0.2f) >= 0.8f); assertTrue(GemSpec.haloAlpha(1f, 1f) > GemSpec.haloAlpha(1f, 0.2f))
-        assertTrue(Gem.SRC.contains("pow(clamp(hh + 0.5 * fb, 0.0, 1.0), 0.85) * 0.97 * (0.82 + 0.18 * e)"))
+        assertTrue(Gem.SRC.contains("pow(clamp(hh + 0.5 * fb, 0.0, 1.0), 0.85) * 0.97 * (0.82 + 0.18 * e) * (0.8 + 0.28 * gb)"))
         assertEquals(0xFF0000FF.toInt(), GemSpec.argb(2f / 3f, 1f, 1f))
     }
 
@@ -242,13 +284,25 @@ class GemStyleTest {
         assertTrue(src.contains("think * (dark > 0.5 ? 0.22 : 0.48) * exp(-max(yt - 0.1, 0.0) / 0.21)"))
         assertTrue(src.contains("0.595 - t / 14.4"))
         // 光晕 / 色相 / 星尘 / 光边和 GemSpec 用同一组常数
+        assertTrue(src.contains("float und = 1.0 + 0.04 * wv;"))
         assertTrue(src.contains("float cy = yb / (0.10 * s * und); float core = exp(-((x / 0.40) * (x / 0.40) + cy * cy));"))
-        assertTrue(src.contains("float band = exp(-yb / (0.045 * s * und));"))
-        assertTrue(src.contains("float arm = exp(-(0.5 - abs(x)) / 0.085) * exp(-ay * ay);"))
+        assertTrue(src.contains("float band = exp(-yb / (0.045 * s * (0.8 + 0.4 * b) * (1.0 + 0.15 * wv)));"))
+        assertTrue(src.contains("float ay = yb / (0.27 * s * (0.9 + 0.2 * b)); float arm = exp(-(0.5 - abs(x)) / 0.085) * exp(-ay * ay);"))
+        assertTrue(src.contains("float body = 1.0 - smoothstep(c - 0.05, c + 0.008, yb);"))
+        assertTrue(src.contains("(1.0 - 0.8 * arm) * (1.0 - 0.45 * body)"))
+        // 呼吸 / 波 / 波峰 / 亮线 / 星尘随波
+        assertTrue(src.contains("0.6 * enoise(u, 0.35 * t, 3.0) + 0.4 * enoise(u + 0.37, 0.8 * t + 5.0, 5.0)"))
+        assertTrue(src.contains("0.6 * sin(TAU * (1.4 * u - 0.45 * t)) + 0.4 * sin(TAU * (2.6 * u + 0.3 * t) + 2.1)"))
+        assertTrue(src.contains("0.115 * sqrt(max(s0, 0.03)) * (0.8 + 0.4 * b) * (1.0 + 0.28 * wv)"))
+        assertEquals(0.115f, GemSpec.CREST, 0f); assertEquals(0.28f, GemSpec.WAVE_A, 0f)
+        assertTrue(src.contains("0.7 * exp(-(dcr / 0.010) * (dcr / 0.010)) + 0.3 * exp(-(dcr / 0.03) * (dcr / 0.03))"))
+        assertTrue(src.contains("(dark > 0.5 ? 0.30 : 0.42) * (0.8 + 0.28 * gb)")); assertTrue(src.contains("hsv(hue, dark > 0.5 ? 0.30 : 0.50, 1.0) * rma"))
+        assertTrue(src.contains("- 0.115 * sqrt(max(sr, 0.03)) * 0.28 * wv * size.y / dp"))
+        assertTrue(src.contains("0.5 * exp(-dcm * dcm)"))
         assertTrue(src.contains("0.79 + (0.595 - 0.79) * smoothstep(0.06, 0.5, h) : 0.595 + (0.47 - 0.595) * smoothstep(0.5, 0.94, h)"))
         assertTrue(src.contains("u + 0.06 * sin(TAU * 0.05 * t) + 0.04 * sin(TAU * (1.7 * u - 0.07 * t))"))
         assertTrue(src.contains("0.04 + 0.46 * smoothstep(0.12, 0.8, dd0) : 0.12 + 0.48 * smoothstep(0.10, 0.75, dd0)"))
-        assertTrue(src.contains("float cs = 6.0 + 2.5 * lf;")); assertTrue(src.contains("(10.0 + 4.0 * lf) * t - (0.8 + 0.15 * lf) * riseDp"))
+        assertTrue(src.contains("float cs = 6.0 + 2.5 * lf;")); assertTrue(src.contains("(14.0 + 5.0 * lf) * t - (0.8 + 0.15 * lf) * riseDp"))
         assertTrue(src.contains("<= 0.35 + 0.3 * e")); assertTrue(src.contains("0.22 * cs * sin(TAU * (0.11 * t + h3))"))
         assertTrue(src.contains("float r = 0.25 + 0.6 * h4 * h4 + 0.1 * e;"))
         assertTrue(src.contains("h5 < 0.5 ? float3(1.0)"))

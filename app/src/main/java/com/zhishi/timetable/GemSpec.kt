@@ -75,19 +75,57 @@ object GemSpec {
 
     // ---------------- 光晕：U 形，托住底部输入区 ----------------
 
+    // ---------------- 呼吸 + 流动的波峰（next-38：把 next-26 / 29 的有机呼吸和波浪起伏叠回 U 形光晕里） ----------------
+
     /**
-     * 光晕强度 0..1。u = 横向 0..1，yb = 离底 / 屏高，sr = 大小（reach × swell）。三块柔光叠起来（1 − ∏(1 − x)）：
-     * 底部正中一团（最亮、冰白）+ 整条底边一层薄光 + 左下 / 右下角沿边往上的两道「臂」（约到 1/3 屏高）→ U 形；
-     * 外缘自然淡透，HALO_TOP 以上为 0（屏幕中间永远不亮）。
+     * 光晕的呼吸 0..1：横向 × 时间的二维 value noise 两层合成（和光边呼吸同一个 edgeNoise），
+     * 所以忽深忽浅、忽快忽慢，左右也不同步 —— 不是规则的正弦脉动。真机空闲约 3–4 秒一口气。
+     */
+    fun glowBreath(u: Float, t: Float): Float = 0.6f * edgeNoise(u, 0.35f * t, 3f) + 0.4f * edgeNoise(u + 0.37f, 0.8f * t + 5f, 5f)
+    /** 呼吸 → 厚度倍数（底边光、波峰）0.8..1.2。 */
+    fun breathSize(b: Float): Float = 0.8f + 0.4f * b
+    /** 呼吸 → 亮度倍数 0.8..1.08。 */
+    fun breathGlow(b: Float): Float = 0.8f + 0.28f * b
+
+    /** 流动的波 -1..1：两道横向传播的正弦（主波慢慢往右走，副波往左），叠出不规则的起伏（和 next-29 的粒子波同一组参数）。 */
+    fun wave(u: Float, t: Float): Float = 0.6f * sin(TAU * (1.4f * u - 0.45f * t)) + 0.4f * sin(TAU * (2.6f * u + 0.3f * t) + 2.1f)
+
+    /** 波峰的平均高度（离底 / 屏高）和起伏幅度（相对）。 */
+    const val CREST = 0.115f
+    const val WAVE_A = 0.28f
+
+    /** 波峰高度（离底 / 屏高）：随呼吸变厚变薄、随波起伏；大小 sr 只开平方跟着（鼓起来也到不了屏幕中间）。 */
+    fun crestY(u: Float, t: Float, sr: Float): Float =
+        CREST * sqrt(max(sr, 0.03f)) * breathSize(glowBreath(u, t)) * (1f + WAVE_A * wave(u, t))
+
+    /** 波峰以下的光体 0..1：波峰下面实、到波峰柔柔地收住（这条起伏的上沿就是看得见的波浪）。c = crestY。 */
+    fun waveBody(yb: Float, c: Float): Float = 1f - ss(c - 0.05f, c + 0.008f, yb)
+
+    /** 波峰上那道亮线 0..1（细线 + 一点柔光）。c = crestY。 */
+    fun crestRim(yb: Float, c: Float): Float { val d = yb - c; return 0.7f * exp(-(d / 0.010f) * (d / 0.010f)) + 0.3f * exp(-(d / 0.03f) * (d / 0.03f)) }
+    /** 亮线饱和度：浅色底上要带色才看得出（明度满，不会发灰）；深色底淡一些。 */
+    fun rimSat(dark: Boolean): Float = if (dark) 0.30f else 0.50f
+    /** 亮线不透明度：浅色底上加重一点（真机浅色下原来几乎看不出动）。 */
+    fun rimAlpha(dark: Boolean): Float = if (dark) 0.30f else 0.42f
+
+    /** 星尘随波起伏（dp，往上为正）：所在那一列的波峰比平均高 / 低多少。hDp = 屏高（dp）。 */
+    fun ride(u: Float, t: Float, sr: Float, hDp: Float): Float = CREST * sqrt(max(sr, 0.03f)) * WAVE_A * wave(u, t) * hDp
+
+    /**
+     * 光晕强度 0..1。u = 横向 0..1，yb = 离底 / 屏高，sr = 大小（reach × swell）。四块柔光叠起来（1 − ∏(1 − x)）：
+     * 底部正中一团（最亮、冰白）+ 整条底边一层薄光（随呼吸变厚变薄）+ 左下 / 右下角沿边往上的两道「臂」（约到 1/3 屏高）
+     * + 波峰以下的光体（上沿随波起伏）→ U 形；外缘自然淡透，HALO_TOP 以上为 0（屏幕中间永远不亮）。
      */
     fun halo(u: Float, yb: Float, t: Float, sr: Float): Float {
         if (yb >= HALO_TOP) return 0f
         val s = max(sr, 0.03f); val x = u - 0.5f
-        val und = 1f + 0.06f * sin(TAU * (1.3f * u + 0.06f * t)) + 0.04f * sin(TAU * (2.7f * u - 0.09f * t) + 1.7f)
+        val b = glowBreath(u, t); val w = wave(u, t)
+        val und = 1f + 0.04f * w
         val cy = yb / (0.10f * s * und); val core = exp(-((x / 0.40f) * (x / 0.40f) + cy * cy))
-        val band = exp(-yb / (0.045f * s * und))
-        val ay = yb / (0.27f * s); val arm = exp(-(0.5f - abs(x)) / 0.085f) * exp(-ay * ay)
-        val h = 1f - (1f - core) * (1f - 0.75f * band) * (1f - 0.8f * arm)
+        val band = exp(-yb / (0.045f * s * breathSize(b) * (1f + 0.15f * w)))
+        val ay = yb / (0.27f * s * (0.9f + 0.2f * b)); val arm = exp(-(0.5f - abs(x)) / 0.085f) * exp(-ay * ay)
+        val body = waveBody(yb, crestY(u, t, sr))
+        val h = 1f - (1f - core) * (1f - 0.75f * band) * (1f - 0.8f * arm) * (1f - 0.45f * body)
         return h * (1f - ss(0.30f, HALO_TOP, yb))
     }
 
@@ -119,8 +157,9 @@ object GemSpec {
     fun haloSat(d: Float, dark: Boolean): Float =
         if (dark) 0.04f + 0.46f * ss(0.12f, 0.8f, d) else 0.12f + 0.48f * ss(0.10f, 0.75f, d)
 
-    /** 光晕不透明度（颜色明度满，颜色在 hsv 里）：深浅两种底一样高——深色底上透明度低了冰白会变成灰。能量高一点更亮。 */
-    fun haloAlpha(h: Float, e: Float): Float = (h.coerceIn(0f, 1f).pow(0.85f) * 0.97f * (0.82f + 0.18f * e.coerceIn(0f, 1f))).coerceIn(0f, 1f)
+    /** 光晕不透明度（颜色明度满，颜色在 hsv 里）：深浅两种底一样高——深色底上透明度低了冰白会变成灰。能量高一点更亮；随呼吸 b 忽明忽暗。 */
+    fun haloAlpha(h: Float, e: Float, b: Float = 1f): Float =
+        (h.coerceIn(0f, 1f).pow(0.85f) * 0.97f * (0.82f + 0.18f * e.coerceIn(0f, 1f)) * breathGlow(b)).coerceIn(0f, 1f)
 
     /** 涌出时前沿那道亮带（叠在光晕上），也只在 HALO_TOP 以下。 */
     fun frontBand(yb: Float, front: Float, pulse: Float): Float {
@@ -137,8 +176,8 @@ object GemSpec {
     const val D_LAYERS = 4
     /** 每层格子边长（dp）：格子小 = 尘粒多。 */
     fun dCell(layer: Int): Float = 6f + 2.5f * layer
-    /** 每层慢速上浮的速度（dp / 动画秒；空闲时间流速 0.7 → 约 7–15 dp/s）。 */
-    fun dRise(layer: Int): Float = 10f + 4f * layer
+    /** 每层慢速上浮的速度（dp / 动画秒；空闲时间流速 0.7 → 约 10–20 dp/s）。 */
+    fun dRise(layer: Int): Float = 14f + 5f * layer
     /** 每层跟着涌出走的视差系数。 */
     fun dPar(layer: Int): Float = 0.8f + 0.15f * layer
     /** 有尘粒的概率：能量越高越密。 */
@@ -147,9 +186,12 @@ object GemSpec {
     /** 二维哈希 0..1（和着色器同一个式子）。 */
     fun hash(x: Float, y: Float): Float = fract(sin(x * 127.1f + y * 311.7f) * 43758.547f)
 
-    /** 星尘在哪里看得见 0..1：放宽 1.25 倍的光晕 + 涌出前沿的亮带。 */
-    fun dustMask(u: Float, yb: Float, t: Float, sr: Float, front: Float, pulse: Float): Float =
-        (ss(0.03f, 0.35f, halo(u, yb, t, sr * 1.25f)) + frontBand(yb, front, pulse)).coerceIn(0f, 1f)
+    /** 星尘在哪里看得见 0..1：放宽 1.25 倍的光晕 + 波峰附近更多（星尘从波峰上浮起）+ 涌出前沿的亮带。 */
+    fun dustMask(u: Float, yb: Float, t: Float, sr: Float, front: Float, pulse: Float): Float {
+        if (yb >= HALO_TOP) return 0f
+        val d = (yb - crestY(u, t, sr)) / 0.04f
+        return (ss(0.03f, 0.35f, halo(u, yb, t, sr * 1.25f)) + 0.5f * exp(-d * d) * (1f - ss(0.30f, HALO_TOP, yb)) + frontBand(yb, front, pulse)).coerceIn(0f, 1f)
+    }
 
     /** 闪烁 0.3..1（像星星，慢慢地）。 */
     fun twinkle(t: Float, ph: Float, f: Float): Float = 0.3f + 0.7f * (0.5f + 0.5f * sin(TAU * (f * t + ph))).pow(3)
@@ -175,10 +217,10 @@ object GemSpec {
         return true
     }
 
-    /** 降级用的尘粒池：第 k 颗的位置（x 横向 0..1，y 离底 dp，按 topDp 循环）、半径 dp、闪烁后的亮度、颜色哈希。 */
+    /** 降级用的尘粒池：第 k 颗的位置（x 横向 0..1，y 离底 dp，按 topDp 循环；画的时候再加 ride 随波起伏）、半径 dp、闪烁后的亮度、颜色哈希。 */
     fun dust(k: Int, t: Float, riseDp: Float, topDp: Float, out: FloatArray) {
         val a = hash(k * 1.37f, 5.1f); val b = hash(k * 2.11f, 9.3f); val c = hash(k * 0.73f, 2.7f)
-        val y = (c * topDp + (8f + 10f * b) * t + (0.8f + 0.4f * b) * riseDp)
+        val y = (c * topDp + (12f + 12f * b) * t + (0.8f + 0.4f * b) * riseDp)
         out[0] = fract(a + 0.01f * sin(TAU * (0.11f * t + c)))
         out[1] = y - topDp * floor(y / topDp)
         out[2] = 0.3f + 0.7f * b * b
