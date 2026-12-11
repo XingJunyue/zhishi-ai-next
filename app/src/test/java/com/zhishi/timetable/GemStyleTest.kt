@@ -158,7 +158,7 @@ class GemStyleTest {
         // 星尘随波起伏：整列跟着波峰上下（屏高 760 dp 时峰谷差 > 20 dp），波峰附近星尘更多
         val rides = (0..200).map { GemSpec.ride(it / 200f, 2f, 1f, 760f) }
         assertTrue(rides.max() - rides.min() > 20f)
-        assertEquals((GemSpec.crestY(0.3f, 2f, 1f) / GemSpec.breathSize(GemSpec.glowBreath(0.3f, 2f)) - GemSpec.CREST) * 760f, GemSpec.ride(0.3f, 2f, 1f, 760f), 1e-2f)
+        assertEquals((GemSpec.crestY(0.3f, 2f, 1f) / GemSpec.crestBreath(GemSpec.glowBreath(0.3f, 2f)) - GemSpec.CREST) * 760f, GemSpec.ride(0.3f, 2f, 1f, 760f), 1e-2f)
         assertNotEquals(GemSpec.ride(0.3f, 0f, 1f, 760f), GemSpec.ride(0.3f, 1f, 1f, 760f), 1e-3f)
         val cr = GemSpec.crestY(0.3f, 2f, 1.25f)
         assertTrue(GemSpec.dustMask(0.3f, cr, 2f, 1f, 0f, 0f) > 0.5f)
@@ -293,11 +293,11 @@ class GemStyleTest {
         // 呼吸 / 波 / 波峰 / 亮线 / 星尘随波
         assertTrue(src.contains("0.6 * enoise(u, 0.35 * t, 3.0) + 0.4 * enoise(u + 0.37, 0.8 * t + 5.0, 5.0)"))
         assertTrue(src.contains("0.6 * sin(TAU * (1.4 * u - 0.45 * t)) + 0.4 * sin(TAU * (2.6 * u + 0.3 * t) + 2.1)"))
-        assertTrue(src.contains("0.115 * sqrt(max(s0, 0.03)) * (0.8 + 0.4 * b) * (1.0 + 0.28 * wv)"))
-        assertEquals(0.115f, GemSpec.CREST, 0f); assertEquals(0.28f, GemSpec.WAVE_A, 0f)
+        assertTrue(src.contains("0.135 * sqrt(max(s0, 0.03)) * (0.85 + 0.3 * b) * (1.0 + 0.28 * wv)"))
+        assertEquals(0.135f, GemSpec.CREST, 0f); assertEquals(0.28f, GemSpec.WAVE_A, 0f)
         assertTrue(src.contains("0.7 * exp(-(dcr / 0.010) * (dcr / 0.010)) + 0.3 * exp(-(dcr / 0.03) * (dcr / 0.03))"))
         assertTrue(src.contains("(dark > 0.5 ? 0.30 : 0.42) * (0.8 + 0.28 * gb)")); assertTrue(src.contains("hsv(hue, dark > 0.5 ? 0.30 : 0.50, 1.0) * rma"))
-        assertTrue(src.contains("- 0.115 * sqrt(max(sr, 0.03)) * 0.28 * wv * size.y / dp"))
+        assertTrue(src.contains("- 0.135 * sqrt(max(sr, 0.03)) * 0.28 * wv * size.y / dp"))
         assertTrue(src.contains("0.5 * exp(-dcm * dcm)"))
         assertTrue(src.contains("0.79 + (0.595 - 0.79) * smoothstep(0.06, 0.5, h) : 0.595 + (0.47 - 0.595) * smoothstep(0.5, 0.94, h)"))
         assertTrue(src.contains("u + 0.06 * sin(TAU * 0.05 * t) + 0.04 * sin(TAU * (1.7 * u - 0.07 * t))"))

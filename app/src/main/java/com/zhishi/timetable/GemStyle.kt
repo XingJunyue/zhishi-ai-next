@@ -94,7 +94,7 @@ float breath(float s) { return 0.65 * enoise(s, 0.11 * t, 7.0) + 0.35 * enoise(s
 // 光晕的有机呼吸（横向 × 时间的 value noise）和流动的波（两道横向传播的正弦）
 float gbreath(float u) { return 0.6 * enoise(u, 0.35 * t, 3.0) + 0.4 * enoise(u + 0.37, 0.8 * t + 5.0, 5.0); }
 float wave(float u) { return 0.6 * sin(TAU * (1.4 * u - 0.45 * t)) + 0.4 * sin(TAU * (2.6 * u + 0.3 * t) + 2.1); }
-float crestY(float s0, float b, float wv) { return 0.115 * sqrt(max(s0, 0.03)) * (0.8 + 0.4 * b) * (1.0 + 0.28 * wv); }
+float crestY(float s0, float b, float wv) { return 0.135 * sqrt(max(s0, 0.03)) * (0.85 + 0.3 * b) * (1.0 + 0.28 * wv); }
 
 float3 hsv(float h, float s, float v) {
   float3 p = abs(fract(fract(h) + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
@@ -200,7 +200,7 @@ half4 main(float2 p) {
     float dm = clamp(smoothstep(0.03, 0.35, halo(u, yb, sr * 1.25, gb, wv)) + 0.5 * exp(-dcm * dcm) * tfade + fb, 0.0, 1.0);
     if (dm > 0.002) {
       // 星尘随波起伏：整列跟着波峰上下（ride，dp），同时慢慢上浮
-      float x = p.x / dp; float y = yb * size.y / dp - 0.115 * sqrt(max(sr, 0.03)) * 0.28 * wv * size.y / dp;
+      float x = p.x / dp; float y = yb * size.y / dp - 0.135 * sqrt(max(sr, 0.03)) * 0.28 * wv * size.y / dp;
       float pa = 0.0; float3 pc = float3(1.0);
       for (int L = 0; L < 4; L++) {
         float lf = float(L);

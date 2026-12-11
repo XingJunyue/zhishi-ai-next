@@ -90,13 +90,15 @@ object GemSpec {
     /** 流动的波 -1..1：两道横向传播的正弦（主波慢慢往右走，副波往左），叠出不规则的起伏（和 next-29 的粒子波同一组参数）。 */
     fun wave(u: Float, t: Float): Float = 0.6f * sin(TAU * (1.4f * u - 0.45f * t)) + 0.4f * sin(TAU * (2.6f * u + 0.3f * t) + 2.1f)
 
-    /** 波峰的平均高度（离底 / 屏高）和起伏幅度（相对）。 */
-    const val CREST = 0.115f
+    /** 波峰的平均高度（离底 / 屏高；刚好在底部输入胶囊上沿，波露得出来）和起伏幅度（相对）。 */
+    const val CREST = 0.135f
     const val WAVE_A = 0.28f
 
     /** 波峰高度（离底 / 屏高）：随呼吸变厚变薄、随波起伏；大小 sr 只开平方跟着（鼓起来也到不了屏幕中间）。 */
     fun crestY(u: Float, t: Float, sr: Float): Float =
-        CREST * sqrt(max(sr, 0.03f)) * breathSize(glowBreath(u, t)) * (1f + WAVE_A * wave(u, t))
+        CREST * sqrt(max(sr, 0.03f)) * crestBreath(glowBreath(u, t)) * (1f + WAVE_A * wave(u, t))
+    /** 呼吸 → 波峰高度倍数 0.85..1.15。 */
+    fun crestBreath(b: Float): Float = 0.85f + 0.3f * b
 
     /** 波峰以下的光体 0..1：波峰下面实、到波峰柔柔地收住（这条起伏的上沿就是看得见的波浪）。c = crestY。 */
     fun waveBody(yb: Float, c: Float): Float = 1f - ss(c - 0.05f, c + 0.008f, yb)
